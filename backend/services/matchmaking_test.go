@@ -71,9 +71,19 @@ func TestEloTolerance(t *testing.T) {
 		ms.RemoveFromPool(charlie)
 	})
 
-	ms.AddToPool(alice, "Alice", 1200)    // Range: 1000-1400
-	ms.AddToPool(bob, "Bob", 1250)        // Range: 1050-1450
-	ms.AddToPool(charlie, "Charlie", 700) // Range: 500-900, no overlap with Alice or Bob
+	users := []struct {
+		id, name string
+		elo      int
+	}{
+		{alice, "Alice", 1200},    // Range: 1000-1400
+		{bob, "Bob", 1250},        // Range: 1050-1450
+		{charlie, "Charlie", 700}, // Range: 500-900, no overlap with Alice or Bob
+	}
+	for _, u := range users {
+		if err := ms.AddToPool(u.id, u.name, u.elo); err != nil {
+			t.Fatalf("Failed to add %s to pool: %v", u.name, err)
+		}
+	}
 
 	if poolContains(ms, alice) || poolContains(ms, bob) || poolContains(ms, charlie) {
 		t.Fatal("Users should not be in the active pool before they start matchmaking")
@@ -94,7 +104,9 @@ func TestEloTolerance(t *testing.T) {
 	if err := ms.StartMatchmaking(charlie); err != nil {
 		t.Fatalf("Failed to start matchmaking for Charlie: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// Run a matching pass directly instead of sleeping and hoping the
+	// background goroutine has finished.
+	ms.findMatch(charlie)
 	if !poolContains(ms, charlie) {
 		t.Error("Charlie has no compatible opponent and should stay in the pool")
 	}
