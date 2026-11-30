@@ -878,7 +878,7 @@ const player2RatingSummary =
           </Button>
           <Button
             onClick={handleDownloadDebateReport}
-            className='bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white px-6 py-3 rounded-full text-lg font-semibold transition-all duration-200 transform hover:scale-105 shadow-md'
+            className='bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white px-6 py-3 rounded-full text-lg font-semibold transition-all duration-200 transform hover:scale-105 shadow-md'
           >
             📄 Download Debate Report
           </Button>

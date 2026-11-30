@@ -611,10 +611,10 @@ export function generateDebateReportHtml(data: DebateReportData): string {
 <body>
   <div class="action-bar no-print">
     <div class="tip">
-      To save your report: Click <strong>"Print / Save as PDF"</strong> and select <strong>"Save as PDF"</strong> in the destination menu.
+      To save your report as PDF: Click <strong>"Save"</strong> and select <strong>"Save as PDF"</strong> in the destination menu.
     </div>
     <div class="action-buttons">
-      <button class="btn btn-print" onclick="window.print()">📄 Print / Save as PDF</button>
+      <button class="btn btn-print" onclick="window.print()">Save</button>
       <button class="btn btn-close" onclick="window.close()">✕ Close</button>
     </div>
   </div>
@@ -796,15 +796,6 @@ export function generateDebateReportHtml(data: DebateReportData): string {
       <p>Suitable for debate society submissions, academic archives, and intellectual portfolios.</p>
     </div>
   </div>
-
-  <script>
-    // Automatically trigger print on load
-    window.addEventListener('load', function() {
-      setTimeout(function() {
-        window.print();
-      }, 350);
-    });
-  </script>
 </body>
 </html>`;
 }
