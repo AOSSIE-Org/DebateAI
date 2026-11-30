@@ -118,4 +118,11 @@ describe('JudgmentPopup', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Back to Home' }));
     expect(screen.getByText('start debate page')).toBeInTheDocument();
   });
+
+  it('renders the Download Debate Report button', () => {
+    renderPopup();
+    expect(
+      screen.getByRole('button', { name: '📄 Download Debate Report' })
+    ).toBeInTheDocument();
+  });
 });

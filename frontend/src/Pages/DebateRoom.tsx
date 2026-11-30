@@ -860,6 +860,7 @@ const DebateRoom: React.FC = () => {
         botStance={state.botStance}
         botDesc={bot.desc}
         topic={debateData?.topic}
+        messages={state.messages}
         onClose={() => {
           setJudgmentData(null);
           navigate("/startDebate");

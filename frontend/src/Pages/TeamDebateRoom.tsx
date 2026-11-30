@@ -2510,6 +2510,13 @@ const TeamDebateRoom: React.FC = () => {
           forRole={localRole === "for" ? "Your Team" : "Opponent Team"}
           againstRole={localRole === "against" ? "Your Team" : "Opponent Team"}
           topic={topic}
+          messages={Object.entries(speechTranscripts)
+            .map(([phase, text]) => ({
+              sender: 'Speaker',
+              phase,
+              text: typeof text === 'string' ? text : JSON.stringify(text),
+            }))
+            .filter((m) => Boolean(m.text))}
           onClose={() => {
             setShowJudgment(false);
             navigate("/startDebate");

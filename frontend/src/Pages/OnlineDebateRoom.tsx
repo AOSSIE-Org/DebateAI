@@ -2610,6 +2610,13 @@ const OnlineDebateRoom = (): JSX.Element => {
           opponentAvatarUrl={opponentUser?.avatarUrl || null}
           ratingSummary={ratingSummary}
           topic={topic}
+          messages={Object.entries(speechTranscripts)
+            .map(([phase, text]) => ({
+              sender: 'Debater',
+              phase,
+              text,
+            }))
+            .filter((m) => Boolean(m.text))}
           onClose={() => {
             setShowJudgment(false);
             navigate("/startDebate");

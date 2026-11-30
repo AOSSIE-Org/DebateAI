@@ -3,6 +3,12 @@ import { Button } from './ui/button'; // Adjust the path as needed
 import { useNavigate } from 'react-router-dom';
 import { ShareVictoryCardModal } from './ShareVictoryCard/ShareVictoryCardModal';
 import { DebateVictoryCardData } from './ShareVictoryCard/types';
+import {
+  downloadDebateReportPdf,
+  DebateReportData,
+  DebateReportScoreRow,
+  DebateReportMessage,
+} from '../utils/debateReportPdf';
 
 // Define both possible JudgmentData types
 type JudgmentDataUserBot = {
@@ -84,6 +90,7 @@ type JudgmentPopupProps = {
   opponentAvatarUrl?: string | null;
   ratingSummary?: RatingSummary | null;
   topic?: string;
+  messages?: DebateReportMessage[];
   onClose: () => void;
 };
 
@@ -128,6 +135,7 @@ const JudgmentPopup: React.FC<JudgmentPopupProps> = ({
   opponentAvatarUrl,
   ratingSummary,
   topic,
+  messages,
   onClose,
 }) => {
   const navigate = useNavigate();
@@ -348,6 +356,114 @@ const player2RatingSummary =
   };
 
   const recommendedSkills = recommendSkills();
+
+  const handleDownloadDebateReport = () => {
+    const p1Total = getScoreAndReason('total', 'player1').score;
+    const p2Total = getScoreAndReason('total', 'player2').score;
+
+    const scoreBreakdown: DebateReportScoreRow[] = [];
+
+    const openingP1 = getScoreAndReason('opening_statement', 'player1');
+    const openingP2 = getScoreAndReason('opening_statement', 'player2');
+    scoreBreakdown.push({
+      roundName: 'Opening Statements',
+      player1Score: openingP1.score,
+      player1Feedback: openingP1.reason,
+      player2Score: openingP2.score,
+      player2Feedback: openingP2.reason,
+    });
+
+    if (isUserBotFormat) {
+      const crossP1 = getScoreAndReason('cross_examination', 'player1');
+      const crossP2 = getScoreAndReason('cross_examination', 'player2');
+      scoreBreakdown.push({
+        roundName: 'Cross-Examination & Rebuttals',
+        player1Score: crossP1.score,
+        player1Feedback: crossP1.reason,
+        player2Score: crossP2.score,
+        player2Feedback: crossP2.reason,
+      });
+
+      const ansP1 = getScoreAndReason('answers', 'player1');
+      const ansP2 = getScoreAndReason('answers', 'player2');
+      if (ansP1.score > 0 || ansP2.score > 0 || ansP1.reason || ansP2.reason) {
+        scoreBreakdown.push({
+          roundName: 'Cross-Examination Answers',
+          player1Score: ansP1.score,
+          player1Feedback: ansP1.reason,
+          player2Score: ansP2.score,
+          player2Feedback: ansP2.reason,
+        });
+      }
+    } else {
+      const crossQP1 = getScoreAndReason('cross_examination_questions', 'player1');
+      const crossQP2 = getScoreAndReason('cross_examination_questions', 'player2');
+      scoreBreakdown.push({
+        roundName: 'Cross-Examination Questions',
+        player1Score: crossQP1.score,
+        player1Feedback: crossQP1.reason,
+        player2Score: crossQP2.score,
+        player2Feedback: crossQP2.reason,
+      });
+
+      const crossAP1 = getScoreAndReason('cross_examination_answers', 'player1');
+      const crossAP2 = getScoreAndReason('cross_examination_answers', 'player2');
+      scoreBreakdown.push({
+        roundName: 'Cross-Examination Answers',
+        player1Score: crossAP1.score,
+        player1Feedback: crossAP1.reason,
+        player2Score: crossAP2.score,
+        player2Feedback: crossAP2.reason,
+      });
+    }
+
+    const closingP1 = getScoreAndReason('closing', 'player1');
+    const closingP2 = getScoreAndReason('closing', 'player2');
+    scoreBreakdown.push({
+      roundName: 'Closing Arguments',
+      player1Score: closingP1.score,
+      player1Feedback: closingP1.reason,
+      player2Score: closingP2.score,
+      player2Feedback: closingP2.reason,
+    });
+
+    const reportData: DebateReportData = {
+      topic: topic || localStorage.getItem('debateTopic') || 'Competitive Debate',
+      matchType: isUserBotFormat ? 'AI Bot Arena' : '1v1 Ranked Debate',
+      player1: {
+        name: player1Name,
+        stance: player1Stance || 'For',
+        totalScore: p1Total,
+        ratingImpact: player1RatingSummary
+          ? `${formatRating(player1RatingSummary.rating)} (${formatChange(player1RatingSummary.change)})`
+          : undefined,
+      },
+      player2: {
+        name: player2Name,
+        stance: player2Stance || 'Against',
+        totalScore: p2Total,
+        ratingImpact: player2RatingSummary
+          ? `${formatRating(player2RatingSummary.rating)} (${formatChange(player2RatingSummary.change)})`
+          : undefined,
+      },
+      scoreBreakdown,
+      verdict: {
+        winner: judgment?.verdict?.winner || 'Debate Completed',
+        reason:
+          judgment?.verdict?.reason ||
+          judgment?.verdict?.opponent_analysis ||
+          'Debate concluded successfully.',
+        congratulations: judgment?.verdict?.congratulations,
+      },
+      coachRecommendations: recommendedSkills.map((s) => ({
+        title: s.title,
+        description: s.description,
+      })),
+      messages,
+    };
+
+    downloadDebateReportPdf(reportData);
+  };
 
   return (
     
@@ -759,6 +875,12 @@ const player2RatingSummary =
             className='bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white px-6 py-3 rounded-full text-lg font-semibold transition-all duration-200 transform hover:scale-105 shadow-md'
           >
             🏆 Share Victory Card
+          </Button>
+          <Button
+            onClick={handleDownloadDebateReport}
+            className='bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white px-6 py-3 rounded-full text-lg font-semibold transition-all duration-200 transform hover:scale-105 shadow-md'
+          >
+            📄 Download Debate Report
           </Button>
           <Button
             onClick={handleGoHome}
