@@ -2630,7 +2630,13 @@ const OnlineDebateRoom = (): JSX.Element => {
                 text: text || "",
               })
             ),
-          ].filter((m) => Boolean(m.text))}
+          ]
+            .filter((m) => Boolean(m.text))
+            .sort(
+              (a, b) =>
+                phaseOrder.indexOf(a.phase as DebatePhase) -
+                phaseOrder.indexOf(b.phase as DebatePhase)
+            )}
           onClose={() => {
             setShowJudgment(false);
             navigate("/startDebate");
