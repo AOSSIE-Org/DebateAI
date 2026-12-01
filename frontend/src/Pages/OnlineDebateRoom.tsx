@@ -702,6 +702,38 @@ const OnlineDebateRoom = (): JSX.Element => {
     [isRoomOwner, setPopup, setRatingSummary, startJudgmentPolling]
   );
 
+  const gatherTranscriptsForRole = useCallback(
+    (role: DebateRole) => {
+      const rolePhases =
+        role === "for"
+          ? [
+              DebatePhase.OpeningFor,
+              DebatePhase.CrossForQuestion,
+              DebatePhase.CrossForAnswer,
+              DebatePhase.ClosingFor,
+            ]
+          : [
+              DebatePhase.OpeningAgainst,
+              DebatePhase.CrossAgainstAnswer,
+              DebatePhase.CrossAgainstQuestion,
+              DebatePhase.ClosingAgainst,
+            ];
+
+      return rolePhases.reduce((acc, phase) => {
+        const storageKey = `${roomId}_${phase}_${role}`;
+        const stored = storageKey ? localStorage.getItem(storageKey) : null;
+        const fromState = speechTranscripts[phase] ?? "";
+        const combined =
+          (typeof fromState === "string" && fromState.trim().length > 0
+            ? fromState
+            : stored || "") || "";
+        acc[phase] = combined.trim().length > 0 ? combined : "No response";
+        return acc;
+      }, {} as { [key in DebatePhase]?: string });
+    },
+    [roomId, speechTranscripts]
+  );
+
   // Log message history, collect transcripts, and send to backend
   const logMessageHistory = useCallback(async () => {
     if (submissionStartedRef.current) {
@@ -729,35 +761,6 @@ const OnlineDebateRoom = (): JSX.Element => {
     }
 
     submissionStartedRef.current = true;
-
-    const gatherTranscriptsForRole = (role: DebateRole) => {
-      const rolePhases =
-        role === "for"
-          ? [
-              DebatePhase.OpeningFor,
-              DebatePhase.CrossForQuestion,
-              DebatePhase.CrossForAnswer,
-              DebatePhase.ClosingFor,
-            ]
-          : [
-              DebatePhase.OpeningAgainst,
-              DebatePhase.CrossAgainstAnswer,
-              DebatePhase.CrossAgainstQuestion,
-              DebatePhase.ClosingAgainst,
-            ];
-
-      return rolePhases.reduce((acc, phase) => {
-        const storageKey = `${roomId}_${phase}_${role}`;
-        const stored = storageKey ? localStorage.getItem(storageKey) : null;
-        const fromState = speechTranscripts[phase] ?? "";
-        const combined =
-          (typeof fromState === "string" && fromState.trim().length > 0
-            ? fromState
-            : stored || "") || "";
-        acc[phase] = combined.trim().length > 0 ? combined : "No response";
-        return acc;
-      }, {} as { [key in DebatePhase]?: string });
-    };
 
     const ownerTranscripts = gatherTranscriptsForRole(localRole);
     const opponentRole: DebateRole = localRole === "for" ? "against" : "for";
@@ -822,7 +825,7 @@ const OnlineDebateRoom = (): JSX.Element => {
     localRole,
     roomId,
     isRoomOwner,
-    speechTranscripts,
+    gatherTranscriptsForRole,
     opponentUser,
     roomParticipants,
     currentUser,
@@ -2610,6 +2613,30 @@ const OnlineDebateRoom = (): JSX.Element => {
           opponentAvatarUrl={opponentUser?.avatarUrl || null}
           ratingSummary={ratingSummary}
           topic={topic}
+          messages={[
+            ...Object.entries(gatherTranscriptsForRole("for")).map(
+              ([phase, text]) => ({
+                sender: "Debater",
+                side: "for" as const,
+                phase,
+                text: text || "",
+              })
+            ),
+            ...Object.entries(gatherTranscriptsForRole("against")).map(
+              ([phase, text]) => ({
+                sender: "Debater",
+                side: "against" as const,
+                phase,
+                text: text || "",
+              })
+            ),
+          ]
+            .filter((m) => Boolean(m.text))
+            .sort(
+              (a, b) =>
+                phaseOrder.indexOf(a.phase as DebatePhase) -
+                phaseOrder.indexOf(b.phase as DebatePhase)
+            )}
           onClose={() => {
             setShowJudgment(false);
             navigate("/startDebate");
