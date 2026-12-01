@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import JudgmentPopup from '../JudgementPopup';
+import * as debateReportPdf from '../../utils/debateReportPdf';
 
 const s = (score: number, reason: string) => ({ score, reason });
 
@@ -124,5 +125,39 @@ describe('JudgmentPopup', () => {
     expect(
       screen.getByRole('button', { name: '📄 Download Debate Report' })
     ).toBeInTheDocument();
+  });
+
+  it('includes the answers row even when scores are zero and reasons are empty', async () => {
+    const spy = vi.spyOn(debateReportPdf, 'downloadDebateReportPdf').mockImplementation(() => {});
+    const zeroAnswersJudgment = {
+      ...userBotJudgment(),
+      answers: { user: s(0, ''), bot: s(0, '') },
+    };
+
+    renderPopup({ judgment: zeroAnswersJudgment });
+    await userEvent.click(screen.getByRole('button', { name: '📄 Download Debate Report' }));
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    const reportArg = spy.mock.calls[0][0];
+    expect(reportArg.scoreBreakdown.map((r) => r.roundName)).toContain(
+      'Cross-Examination Answers'
+    );
+    expect(reportArg.matchType).toBe('AI Bot Arena');
+    spy.mockRestore();
+  });
+
+  it('uses explicit matchType when provided and defaults to 1v1 Ranked Debate otherwise', async () => {
+    const spy = vi.spyOn(debateReportPdf, 'downloadDebateReportPdf').mockImplementation(() => {});
+
+    renderPopup({ judgment: forAgainstJudgment, matchType: 'Team Debate' });
+    await userEvent.click(screen.getByRole('button', { name: '📄 Download Debate Report' }));
+    expect(spy.mock.calls[0][0].matchType).toBe('Team Debate');
+
+    renderPopup({ judgment: forAgainstJudgment });
+    const buttons = screen.getAllByRole('button', { name: '📄 Download Debate Report' });
+    await userEvent.click(buttons[1]);
+    expect(spy.mock.calls[1][0].matchType).toBe('1v1 Ranked Debate');
+
+    spy.mockRestore();
   });
 });

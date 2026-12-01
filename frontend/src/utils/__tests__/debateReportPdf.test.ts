@@ -159,4 +159,87 @@ describe('debateReportPdf utility', () => {
 
     openSpy.mockRestore();
   });
+
+  it('resolves winner ribbon using explicit side tokens and exact player names without partial-name false matches', () => {
+    const partialNameCollision: DebateReportData = {
+      ...mockReportData,
+      player1: { name: 'Al', stance: 'For', totalScore: 25 },
+      player2: { name: 'Alice', stance: 'Against', totalScore: 34 },
+      verdict: {
+        winner: 'Alice',
+        reason: 'Alice had stronger rebuttals.',
+      },
+    };
+
+    const html = generateDebateReportHtml(partialNameCollision);
+    expect(html).not.toContain('<div class="player-name">Al</div>\n            <div class="winner-ribbon">');
+    expect(html).toContain('<div class="player-name">Alice</div>\n            <div class="winner-ribbon">🏆 Debate Winner</div>');
+
+    const sideTokenData: DebateReportData = {
+      ...mockReportData,
+      player1: { name: 'Forrest', stance: 'Against', totalScore: 28 },
+      player2: { name: 'Maya', stance: 'For', totalScore: 33 },
+      verdict: {
+        winner: 'For',
+        reason: 'For side won cleanly.',
+      },
+    };
+
+    const sideHtml = generateDebateReportHtml(sideTokenData);
+    expect(sideHtml).not.toContain('<div class="player-name">Forrest</div>\n            <div class="winner-ribbon">');
+    expect(sideHtml).toContain('<div class="player-name">Maya</div>\n            <div class="winner-ribbon">🏆 Debate Winner</div>');
+
+    const botTokenData: DebateReportData = {
+      ...mockReportData,
+      player1: { name: 'You', stance: 'For', totalScore: 22 },
+      player2: { name: 'Socrates', stance: 'Against', totalScore: 35 },
+      verdict: {
+        winner: 'Bot',
+        reason: 'Bot countered every premise.',
+      },
+    };
+
+    const botHtml = generateDebateReportHtml(botTokenData);
+    expect(botHtml).toContain('<div class="player-name">Socrates</div>\n            <div class="winner-ribbon">🏆 Debate Winner</div>');
+  });
+
+  it('attributes Online Debater and Team Speaker messages by explicit side while preserving User/Bot/Judge handling', () => {
+    const onlinePayload: DebateReportData = {
+      ...mockReportData,
+      matchType: '1v1 Ranked Debate',
+      player1: { name: 'Asha', stance: 'For', totalScore: 32 },
+      player2: { name: 'Rounak', stance: 'Against', totalScore: 30 },
+      messages: [
+        { sender: 'Debater', side: 'for', phase: 'openingFor', text: 'For opening point.' },
+        { sender: 'Debater', side: 'against', phase: 'openingAgainst', text: 'Against rebuttal.' },
+        { sender: 'Judge', phase: 'verdict', text: 'Evaluation complete.' },
+      ],
+    };
+
+    const onlineHtml = generateDebateReportHtml(onlinePayload);
+    expect(onlineHtml).toContain('msg-p1 page-break-avoid">\n          <div class="msg-header">\n            <span class="msg-sender">Asha (For)</span>');
+    expect(onlineHtml).toContain('msg-p2 page-break-avoid">\n          <div class="msg-header">\n            <span class="msg-sender">Rounak (Against)</span>');
+    expect(onlineHtml).toContain('msg-judge page-break-avoid">\n          <div class="msg-header">\n            <span class="msg-sender">AI Judge</span>');
+
+    const teamPayload: DebateReportData = {
+      ...mockReportData,
+      matchType: 'Team Debate',
+      player1: { name: 'Opponent Team', stance: 'For', totalScore: 31 },
+      player2: { name: 'Your Team', stance: 'Against', totalScore: 34 },
+      messages: [
+        { sender: 'Speaker', side: 'for', phase: 'openingFor', text: 'Team For opening.' },
+        { sender: 'Speaker', side: 'against', phase: 'closingAgainst', text: 'Team Against closing.' },
+        { sender: 'User', phase: 'legacy', text: 'Legacy user line.' },
+        { sender: 'Bot', phase: 'legacy', text: 'Legacy bot line.' },
+      ],
+    };
+
+    const teamHtml = generateDebateReportHtml(teamPayload);
+    expect(teamHtml).toContain('<span class="msg-sender">Opponent Team (For)</span>');
+    expect(teamHtml).toContain('<span class="msg-sender">Your Team (Against)</span>');
+    expect(teamHtml).toContain('Team For opening.');
+    expect(teamHtml).toContain('Team Against closing.');
+    expect(teamHtml).toContain('msg-p1 page-break-avoid">\n          <div class="msg-header">\n            <span class="msg-sender">Opponent Team (For)</span>\n            <span class="msg-phase">legacy</span>');
+    expect(teamHtml).toContain('msg-p2 page-break-avoid">\n          <div class="msg-header">\n            <span class="msg-sender">Your Team (Against)</span>\n            <span class="msg-phase">legacy</span>');
+  });
 });

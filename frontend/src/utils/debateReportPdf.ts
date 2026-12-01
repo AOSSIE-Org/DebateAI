@@ -12,6 +12,7 @@ export interface DebateReportMessage {
   sender: string;
   text: string;
   phase?: string;
+  side?: 'for' | 'against' | 'player1' | 'player2';
 }
 
 export interface DebateReportScoreRow {
@@ -73,14 +74,26 @@ export function generateDebateReportHtml(data: DebateReportData): string {
       minute: '2-digit',
     });
 
-  const p1Won =
-    data.verdict.winner.toLowerCase().includes(data.player1.name.toLowerCase()) ||
-    data.verdict.winner.toLowerCase().includes(data.player1.stance.toLowerCase());
+  const winnerNormalized = (data.verdict.winner || '').trim().toLowerCase();
+  const p1NameNormalized = (data.player1.name || '').trim().toLowerCase();
+  const p2NameNormalized = (data.player2.name || '').trim().toLowerCase();
+  const p1StanceNormalized = (data.player1.stance || '').trim().toLowerCase();
+  const p2StanceNormalized = (data.player2.stance || '').trim().toLowerCase();
 
-  const p2Won =
-    !p1Won &&
-    (data.verdict.winner.toLowerCase().includes(data.player2.name.toLowerCase()) ||
-      data.verdict.winner.toLowerCase().includes(data.player2.stance.toLowerCase()));
+  let p1Won = false;
+  let p2Won = false;
+
+  if (winnerNormalized === 'for' || winnerNormalized === 'against') {
+    p1Won = p1StanceNormalized === winnerNormalized;
+    p2Won = !p1Won && p2StanceNormalized === winnerNormalized;
+  } else if (winnerNormalized === 'user') {
+    p1Won = true;
+  } else if (winnerNormalized === 'bot') {
+    p2Won = true;
+  } else if (winnerNormalized !== '') {
+    p1Won = p1NameNormalized !== '' && winnerNormalized === p1NameNormalized;
+    p2Won = !p1Won && p2NameNormalized !== '' && winnerNormalized === p2NameNormalized;
+  }
 
   const scorecardRowsHtml = data.scoreBreakdown
     .map(
@@ -106,10 +119,29 @@ export function generateDebateReportHtml(data: DebateReportData): string {
     data.messages && data.messages.length > 0
       ? data.messages
           .map((msg, index) => {
-            const isP1 =
-              msg.sender.toLowerCase().includes('user') ||
-              msg.sender.toLowerCase().includes(data.player1.name.toLowerCase());
-            const isJudge = msg.sender.toLowerCase().includes('judge');
+            const senderLower = (msg.sender || '').toLowerCase();
+            const isJudge = senderLower.includes('judge');
+
+            let isP1 = false;
+            if (!isJudge) {
+              if (msg.side === 'player1') {
+                isP1 = true;
+              } else if (msg.side === 'player2') {
+                isP1 = false;
+              } else if (msg.side === 'for' || msg.side === 'against') {
+                if (p1StanceNormalized === msg.side) {
+                  isP1 = true;
+                } else if (p2StanceNormalized === msg.side) {
+                  isP1 = false;
+                } else {
+                  isP1 = msg.side === 'for';
+                }
+              } else {
+                isP1 =
+                  senderLower.includes('user') ||
+                  (p1NameNormalized !== '' && senderLower.includes(p1NameNormalized));
+              }
+            }
             const cardClass = isJudge
               ? 'msg-judge'
               : isP1

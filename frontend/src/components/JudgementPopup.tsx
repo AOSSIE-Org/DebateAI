@@ -90,6 +90,7 @@ type JudgmentPopupProps = {
   opponentAvatarUrl?: string | null;
   ratingSummary?: RatingSummary | null;
   topic?: string;
+  matchType?: string;
   messages?: DebateReportMessage[];
   onClose: () => void;
 };
@@ -135,6 +136,7 @@ const JudgmentPopup: React.FC<JudgmentPopupProps> = ({
   opponentAvatarUrl,
   ratingSummary,
   topic,
+  matchType,
   messages,
   onClose,
 }) => {
@@ -208,6 +210,8 @@ const player2Avatar = resolvedAgainstAvatar || opponentAvatar;
 const player2Desc = isUserBotFormat 
   ? (botDesc || 'AI Opponent') 
   : (resolvedAgainstName || 'Debater');
+const resolvedMatchType =
+  matchType || (isUserBotFormat ? 'AI Bot Arena' : '1v1 Ranked Debate');
 
 const formatChange = (value: number) =>
   `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
@@ -386,15 +390,13 @@ const player2RatingSummary =
 
       const ansP1 = getScoreAndReason('answers', 'player1');
       const ansP2 = getScoreAndReason('answers', 'player2');
-      if (ansP1.score > 0 || ansP2.score > 0 || ansP1.reason || ansP2.reason) {
-        scoreBreakdown.push({
-          roundName: 'Cross-Examination Answers',
-          player1Score: ansP1.score,
-          player1Feedback: ansP1.reason,
-          player2Score: ansP2.score,
-          player2Feedback: ansP2.reason,
-        });
-      }
+      scoreBreakdown.push({
+        roundName: 'Cross-Examination Answers',
+        player1Score: ansP1.score,
+        player1Feedback: ansP1.reason,
+        player2Score: ansP2.score,
+        player2Feedback: ansP2.reason,
+      });
     } else {
       const crossQP1 = getScoreAndReason('cross_examination_questions', 'player1');
       const crossQP2 = getScoreAndReason('cross_examination_questions', 'player2');
@@ -429,7 +431,7 @@ const player2RatingSummary =
 
     const reportData: DebateReportData = {
       topic: topic || localStorage.getItem('debateTopic') || 'Competitive Debate',
-      matchType: isUserBotFormat ? 'AI Bot Arena' : '1v1 Ranked Debate',
+      matchType: resolvedMatchType,
       player1: {
         name: player1Name,
         stance: player1Stance || 'For',
@@ -903,7 +905,7 @@ const player2RatingSummary =
           const totalScores = (judgment as any)?.total || {};
           const cardData: DebateVictoryCardData = {
             topic: topic || localStorage.getItem('debateTopic') || 'Competitive Debate',
-            matchType: isUserBotFormat ? 'AI Bot Arena' : '1v1 Ranked Debate',
+            matchType: resolvedMatchType,
             winner: {
               name: isWinnerBot ? player2Name : player1Name,
               avatarUrl: isWinnerBot ? player2Avatar : player1Avatar,

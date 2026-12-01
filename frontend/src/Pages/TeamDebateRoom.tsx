@@ -2510,9 +2510,15 @@ const TeamDebateRoom: React.FC = () => {
           forRole={localRole === "for" ? "Your Team" : "Opponent Team"}
           againstRole={localRole === "against" ? "Your Team" : "Opponent Team"}
           topic={topic}
+          matchType="Team Debate"
           messages={Object.entries(speechTranscripts)
             .map(([phase, text]) => ({
               sender: 'Speaker',
+              side: phase.toLowerCase().includes('against')
+                ? ('against' as const)
+                : phase.toLowerCase().includes('for')
+                ? ('for' as const)
+                : undefined,
               phase,
               text: typeof text === 'string' ? text : JSON.stringify(text),
             }))
