@@ -133,8 +133,13 @@ func ensureDefaultPolicies() {
 
 // AdminAuthMiddleware authenticates admin users and checks RBAC permissions
 func AdminAuthMiddleware(configPath string) gin.HandlerFunc {
+	// Read the config when the router is built, not on the first request.
+	if _, err := config.Load(configPath); err != nil {
+		log.Printf("Failed to load config: %v", err)
+	}
+
 	return func(c *gin.Context) {
-		cfg, err := config.LoadConfig(configPath)
+		cfg, err := config.Load(configPath)
 		if err != nil {
 			log.Printf("Failed to load config: %v", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load configuration"})
