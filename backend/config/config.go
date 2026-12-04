@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 )
@@ -76,6 +77,35 @@ func setIntEnv(name string, target *int) error {
 
 	*target = parsed
 	return nil
+}
+
+var (
+	cacheMu sync.RWMutex
+	cache   = map[string]*Config{}
+)
+
+// Load returns the configuration for path, reading it from disk only on the
+// first successful call. Failures are not cached. The returned value is shared,
+// so callers must treat it as read-only.
+func Load(path string) (*Config, error) {
+	cacheMu.RLock()
+	cfg, ok := cache[path]
+	cacheMu.RUnlock()
+	if ok {
+		return cfg, nil
+	}
+
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	if cfg, ok := cache[path]; ok {
+		return cfg, nil
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	cache[path] = cfg
+	return cfg, nil
 }
 
 // LoadConfig reads YAML configuration and applies environment overrides.
