@@ -170,8 +170,11 @@ function Header() {
     <>
       <header className="flex items-center justify-between h-16 px-2 sm:px-4 border-b border-border bg-background">
         <div className="hidden xs:flex flex-1 min-w-0 overflow-hidden text-sm sm:text-lg font-semibold mr-2">{getBreadcrumbs()}</div>
-        <div className="flex-shrink-0 flex items-center gap-2 sm:gap-4">
+        <div className="flex-shrink-0 flex items-center gap-3">
           <ServerBadge />
+          <div className="flex items-center text-muted-foreground hover:text-foreground">
+            <ThemeToggle />
+          </div>
           <Popover open={isNotificationsOpen} onOpenChange={setIsNotificationsOpen}>
             <PopoverTrigger asChild>
               <button
@@ -242,7 +245,6 @@ function Header() {
               </ScrollArea>
             </PopoverContent>
           </Popover>
-          
           <Popover>
             <PopoverTrigger asChild>
               <button
@@ -388,7 +390,6 @@ function Header() {
                 icon={<Heart className="mr-3 h-4 w-4 text-red-500 transition-all duration-300 group-hover:fill-red-500 group-hover:scale-110" />}
                 onClick={toggleDrawer}
               />
-              <ThemeToggle />
             </nav>
           </div>
         </div>
