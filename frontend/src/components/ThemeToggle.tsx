@@ -22,7 +22,7 @@ export function ThemeToggle({ iconSize = 20 }: ThemeToggleProps) {
       type="button"
       onClick={toggleTheme}
       className="p-2 rounded-full hover:bg-muted transition-all duration-300 hover:scale-110 active:scale-90"
-      aria-label="Toggle Theme"
+      aria-label={`Current theme: ${theme}. Toggle theme`}
       title="Toggle Theme"
     >
       <CurrentIcon
