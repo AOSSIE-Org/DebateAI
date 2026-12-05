@@ -1,6 +1,6 @@
 import { useContext } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { Provider, useAtomValue } from 'jotai';
@@ -284,6 +284,10 @@ describe('AuthContext', () => {
     localStorage.setItem('token', 'old-token');
 
     let resolveStaleVerify!: (res: Response) => void;
+    let staleVerifyRequested!: () => void;
+    const staleVerifyRequestedPromise = new Promise<void>((resolve) => {
+      staleVerifyRequested = resolve;
+    });
     const staleVerifyPromise = new Promise<Response>((resolve) => {
       resolveStaleVerify = resolve;
     });
@@ -295,6 +299,7 @@ describe('AuthContext', () => {
         const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization;
 
         if (url.includes('/verifyToken') && authHeader === 'Bearer old-token') {
+          staleVerifyRequested();
           return staleVerifyPromise;
         }
         if (url.includes('/login')) {
@@ -322,6 +327,8 @@ describe('AuthContext', () => {
     );
 
     renderWithAuth('/auth');
+    await staleVerifyRequestedPromise;
+
     await userEvent.click(screen.getByRole('button', { name: 'Login' }));
 
     await waitFor(() => {
@@ -329,15 +336,17 @@ describe('AuthContext', () => {
     });
     expect(screen.getByTestId('token')).toHaveTextContent('fresh-token');
 
-    // Now resolve the older in-flight verifyToken request with 401; it must not clear the newer session.
-    resolveStaleVerify({
-      ok: false,
-      status: 401,
-      json: async () => ({ error: 'Expired' }),
-    } as Response);
-
-    await Promise.resolve();
-    await Promise.resolve();
+    // Now resolve the older in-flight verifyToken request with 401 inside act and flush pending tasks;
+    // the race guard must prevent it from clearing the newer session.
+    await act(async () => {
+      resolveStaleVerify({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'Expired' }),
+      } as Response);
+      await staleVerifyPromise;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
 
     expect(screen.getByText('home page')).toBeInTheDocument();
     expect(screen.getByTestId('authenticated')).toHaveTextContent('true');
@@ -380,15 +389,17 @@ describe('AuthContext', () => {
       expect(screen.getByText('auth page')).toBeInTheDocument();
     });
 
-    // Resolve the earlier /user/fetchprofile call after logout; user state must stay cleared.
-    resolveStaleProfile({
-      ok: true,
-      status: 200,
-      json: async () => ({ profile: { id: 'u1', email: 'stale@example.com' } }),
-    } as Response);
-
-    await Promise.resolve();
-    await Promise.resolve();
+    // Resolve the earlier /user/fetchprofile call inside act and flush pending tasks (including response.json());
+    // user state must stay cleared.
+    await act(async () => {
+      resolveStaleProfile({
+        ok: true,
+        status: 200,
+        json: async () => ({ profile: { id: 'u1', email: 'stale@example.com' } }),
+      } as Response);
+      await staleProfilePromise;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
 
     expect(screen.getByTestId('authenticated')).toHaveTextContent('false');
     expect(screen.getByTestId('user-email')).toHaveTextContent('none');
