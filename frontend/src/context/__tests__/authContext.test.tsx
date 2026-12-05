@@ -28,6 +28,12 @@ function TestConsumer() {
       <button type="button" onClick={() => auth.logout()}>
         Logout
       </button>
+      <button
+        type="button"
+        onClick={() => auth.verifyEmail('alice@example.com', '123456').catch(() => {})}
+      >
+        Verify Email
+      </button>
     </div>
   );
 }
@@ -214,5 +220,178 @@ describe('AuthContext', () => {
       );
     });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('verifies email, stores verified session without password, and navigates home', async () => {
+    mockFetch([
+      {
+        match: '/verifyEmail',
+        method: 'POST',
+        status: 200,
+        body: {
+          accessToken: 'verified-jwt-456',
+          user: { id: 'u9', email: 'alice@example.com', displayName: 'Alice', isVerified: true },
+        },
+      },
+      { match: '/verifyToken', method: 'POST', status: 200, body: { valid: true } },
+      {
+        match: '/user/fetchprofile',
+        method: 'GET',
+        status: 200,
+        body: {
+          profile: { id: 'u9', email: 'alice@example.com', displayName: 'Alice', isVerified: true },
+        },
+      },
+    ]);
+
+    renderWithAuth('/auth');
+    await userEvent.click(screen.getByRole('button', { name: 'Verify Email' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('home page')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('authenticated')).toHaveTextContent('true');
+    expect(screen.getByTestId('token')).toHaveTextContent('verified-jwt-456');
+    expect(localStorage.getItem('token')).toBe('verified-jwt-456');
+
+    const cached = JSON.parse(localStorage.getItem('userProfile') || '{}');
+    expect(cached.email).toBe('alice@example.com');
+    expect(cached.isVerified).toBe(true);
+    expect(cached.password).toBe('');
+  });
+
+  it('surfaces error and stays unauthenticated when verifyEmail fails', async () => {
+    mockFetch([
+      {
+        match: '/verifyEmail',
+        method: 'POST',
+        status: 400,
+        body: { error: 'Invalid verification code' },
+      },
+    ]);
+
+    renderWithAuth('/auth');
+    await userEvent.click(screen.getByRole('button', { name: 'Verify Email' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('error')).toHaveTextContent('Invalid verification code');
+    });
+    expect(screen.getByTestId('authenticated')).toHaveTextContent('false');
+    expect(localStorage.getItem('token')).toBeNull();
+  });
+
+  it('ignores a stale 401 verifyToken response that resolves after a newer login', async () => {
+    localStorage.setItem('token', 'old-token');
+
+    let resolveStaleVerify!: (res: Response) => void;
+    const staleVerifyPromise = new Promise<Response>((resolve) => {
+      resolveStaleVerify = resolve;
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization;
+
+        if (url.includes('/verifyToken') && authHeader === 'Bearer old-token') {
+          return staleVerifyPromise;
+        }
+        if (url.includes('/login')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              accessToken: 'fresh-token',
+              user: { id: 'u2', email: 'alice@example.com', displayName: 'Alice' },
+            }),
+          } as Response;
+        }
+        if (url.includes('/verifyToken') && authHeader === 'Bearer fresh-token') {
+          return { ok: true, status: 200, json: async () => ({ valid: true }) } as Response;
+        }
+        if (url.includes('/user/fetchprofile')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ profile: { id: 'u2', email: 'alice@example.com', displayName: 'Alice' } }),
+          } as Response;
+        }
+        return { ok: false, status: 404, json: async () => ({}) } as Response;
+      })
+    );
+
+    renderWithAuth('/auth');
+    await userEvent.click(screen.getByRole('button', { name: 'Login' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('home page')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('token')).toHaveTextContent('fresh-token');
+
+    // Now resolve the older in-flight verifyToken request with 401; it must not clear the newer session.
+    resolveStaleVerify({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: 'Expired' }),
+    } as Response);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(screen.getByText('home page')).toBeInTheDocument();
+    expect(screen.getByTestId('authenticated')).toHaveTextContent('true');
+    expect(screen.getByTestId('token')).toHaveTextContent('fresh-token');
+    expect(localStorage.getItem('token')).toBe('fresh-token');
+  });
+
+  it('ignores a stale verifyToken profile fetch that resolves after logout', async () => {
+    localStorage.setItem('token', 'old-token');
+
+    let resolveStaleProfile!: (res: Response) => void;
+    let profileRequested!: () => void;
+    const profileRequestedPromise = new Promise<void>((resolve) => {
+      profileRequested = resolve;
+    });
+    const staleProfilePromise = new Promise<Response>((resolve) => {
+      resolveStaleProfile = resolve;
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/verifyToken')) {
+          return { ok: true, status: 200, json: async () => ({ valid: true }) } as Response;
+        }
+        if (url.includes('/user/fetchprofile')) {
+          profileRequested();
+          return staleProfilePromise;
+        }
+        return { ok: false, status: 404, json: async () => ({}) } as Response;
+      })
+    );
+
+    renderWithAuth('/');
+    await profileRequestedPromise;
+
+    await userEvent.click(screen.getByRole('button', { name: 'Logout' }));
+    await waitFor(() => {
+      expect(screen.getByText('auth page')).toBeInTheDocument();
+    });
+
+    // Resolve the earlier /user/fetchprofile call after logout; user state must stay cleared.
+    resolveStaleProfile({
+      ok: true,
+      status: 200,
+      json: async () => ({ profile: { id: 'u1', email: 'stale@example.com' } }),
+    } as Response);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(screen.getByTestId('authenticated')).toHaveTextContent('false');
+    expect(screen.getByTestId('user-email')).toHaveTextContent('none');
+    expect(localStorage.getItem('userProfile')).toBeNull();
   });
 });
