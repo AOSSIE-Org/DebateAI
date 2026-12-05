@@ -69,6 +69,7 @@ describe('api client interceptors', () => {
     } catch (err) {
       caughtOfficial = err as Error & { userMessage?: string };
     }
+    expect(caughtOfficial).toBeDefined();
     expect(caughtOfficial?.userMessage).toBeUndefined();
 
     localStorage.setItem(SERVER_KEY, 'https://custom.example.com');
@@ -82,6 +83,7 @@ describe('api client interceptors', () => {
     } catch (err) {
       caughtHttp = err as Error & { userMessage?: string };
     }
+    expect(caughtHttp).toBeDefined();
     expect(caughtHttp?.userMessage).toBeUndefined();
   });
 });

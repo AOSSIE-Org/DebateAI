@@ -58,11 +58,12 @@ describe('App routing & ProtectedRoute guards', () => {
   });
 
   it('redirects unauthenticated users from protected routes back to Home', () => {
-    renderAppAt('/startDebate');
+    const { unmount } = renderAppAt('/startDebate');
     expect(screen.getByText('Home Page')).toBeInTheDocument();
+    unmount();
 
     renderAppAt('/profile');
-    expect(screen.getAllByText('Home Page').length).toBeGreaterThan(0);
+    expect(screen.getByText('Home Page')).toBeInTheDocument();
   });
 
   it('allows unauthenticated users onto public routes', () => {

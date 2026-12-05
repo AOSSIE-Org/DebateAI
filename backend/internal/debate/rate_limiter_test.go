@@ -15,7 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func startFakeRedis(t *testing.T) (*redis.Client, map[string]time.Duration) {
+func startFakeRedis(t *testing.T) (*redis.Client, func(string) time.Duration) {
 	t.Helper()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -91,7 +91,13 @@ func startFakeRedis(t *testing.T) (*redis.Client, map[string]time.Duration) {
 		_ = ln.Close()
 	})
 
-	return client, ttls
+	getTTL := func(key string) time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		return ttls[key]
+	}
+
+	return client, getTTL
 }
 
 func readRESPArray(r *bufio.Reader) ([]string, error) {
@@ -169,7 +175,7 @@ func TestRateLimiter_NilGuards(t *testing.T) {
 }
 
 func TestRateLimiter_QuestionAndReactionLimits(t *testing.T) {
-	client, ttls := startFakeRedis(t)
+	client, getTTL := startFakeRedis(t)
 	rl := &RateLimiter{rdb: client, ctx: context.Background()}
 	cfg := RateLimitConfig{
 		MaxQuestions:   1,
@@ -185,7 +191,7 @@ func TestRateLimiter_QuestionAndReactionLimits(t *testing.T) {
 	if err := rl.RecordQuestion("deb-1", "spec-1", cfg); err != nil {
 		t.Fatalf("RecordQuestion: %v", err)
 	}
-	if got := ttls["rate:question:deb-1:spec-1"]; got != 15*time.Second {
+	if got := getTTL("rate:question:deb-1:spec-1"); got != 15*time.Second {
 		t.Fatalf("question TTL = %v, want 15s", got)
 	}
 
@@ -203,7 +209,7 @@ func TestRateLimiter_QuestionAndReactionLimits(t *testing.T) {
 			t.Fatalf("RecordReaction #%d: %v", i+1, err)
 		}
 	}
-	if got := ttls["rate:reaction:deb-1:spec-1"]; got != 10*time.Second {
+	if got := getTTL("rate:reaction:deb-1:spec-1"); got != 10*time.Second {
 		t.Fatalf("reaction TTL = %v, want 10s", got)
 	}
 

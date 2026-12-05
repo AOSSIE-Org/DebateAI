@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -176,6 +177,7 @@ func TestValidateAdminJWT(t *testing.T) {
 
 func TestAdminAuthMiddleware_HeaderAndTokenGuards(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	t.Setenv("JWT_SECRET", testkit.JWTSecret)
 	cfgPath := testkit.ConfigPath()
 	if cfgPath == "" {
 		t.Fatal("test config path not found")
@@ -206,11 +208,12 @@ func TestAdminAuthMiddleware_HeaderAndTokenGuards(t *testing.T) {
 		name       string
 		authHeader string
 		wantStatus int
+		wantError  string
 	}{
-		{name: "missing header", authHeader: "", wantStatus: http.StatusUnauthorized},
-		{name: "wrong scheme", authHeader: "Basic abc", wantStatus: http.StatusUnauthorized},
-		{name: "invalid jwt", authHeader: "Bearer not-a-jwt", wantStatus: http.StatusUnauthorized},
-		{name: "missing sub claim", authHeader: "Bearer " + noSubToken, wantStatus: http.StatusUnauthorized},
+		{name: "missing header", authHeader: "", wantStatus: http.StatusUnauthorized, wantError: "Authorization header is required"},
+		{name: "wrong scheme", authHeader: "Basic abc", wantStatus: http.StatusUnauthorized, wantError: "Invalid token format"},
+		{name: "invalid jwt", authHeader: "Bearer not-a-jwt", wantStatus: http.StatusUnauthorized, wantError: "Invalid or expired token"},
+		{name: "missing sub claim", authHeader: "Bearer " + noSubToken, wantStatus: http.StatusUnauthorized, wantError: "Invalid token claims"},
 	}
 
 	for _, tc := range cases {
@@ -223,6 +226,13 @@ func TestAdminAuthMiddleware_HeaderAndTokenGuards(t *testing.T) {
 			r.ServeHTTP(rec, req)
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d, body = %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response body %q: %v", rec.Body.String(), err)
+			}
+			if got, _ := body["error"].(string); got != tc.wantError {
+				t.Fatalf("error = %q, want %q", got, tc.wantError)
 			}
 		})
 	}
