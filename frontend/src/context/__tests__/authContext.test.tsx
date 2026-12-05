@@ -1,4 +1,4 @@
-import { useContext } from 'react';
+import { useContext, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -11,6 +11,7 @@ import { mockFetch } from '@/test/mockFetch';
 function TestConsumer() {
   const auth = useContext(AuthContext);
   const user = useAtomValue(userAtom);
+  const [rejectedCode, setRejectedCode] = useState('none');
   if (!auth) throw new Error('Missing AuthContext');
 
   return (
@@ -19,9 +20,14 @@ function TestConsumer() {
       <span data-testid="token">{auth.token ?? 'none'}</span>
       <span data-testid="user-email">{user?.email ?? 'none'}</span>
       <span data-testid="error">{auth.error ?? 'none'}</span>
+      <span data-testid="error-code">{rejectedCode}</span>
       <button
         type="button"
-        onClick={() => auth.login('alice@example.com', 'Password123!').catch(() => {})}
+        onClick={() =>
+          auth.login('alice@example.com', 'Password123!').catch((err: Error & { code?: string }) => {
+            setRejectedCode(err?.code ?? 'none');
+          })
+        }
       >
         Login
       </button>
@@ -129,6 +135,7 @@ describe('AuthContext', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('error')).toHaveTextContent('Please verify your email first');
+      expect(screen.getByTestId('error-code')).toHaveTextContent('EMAIL_NOT_VERIFIED');
     });
     expect(screen.getByTestId('authenticated')).toHaveTextContent('false');
   });
