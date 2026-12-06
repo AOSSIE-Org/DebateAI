@@ -1,9 +1,10 @@
 import config from "../config/config";
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { X } from 'lucide-react';
 import RoomBrowser from './RoomBrowser';
 import Matchmaking from './Matchmaking';
+import { Button } from './ui/button';
 
 interface DebatePopupProps {
   onClose: () => void;
@@ -11,12 +12,54 @@ interface DebatePopupProps {
 
 const baseURL = config.baseUrl || 'http://localhost:1313';
 
+interface ActiveRoom {
+  id: string;
+  canClose: boolean;
+}
+
 const DebatePopup: React.FC<DebatePopupProps> = ({ onClose }) => {
   const navigate = useNavigate();
   const [roomCode, setRoomCode] = useState('');
+  const [activeRoom, setActiveRoom] = useState<ActiveRoom | null>(null);
+  const [recoveryError, setRecoveryError] = useState('');
   const [activeTab, setActiveTab] = useState<'create' | 'join' | 'matchmaking'>(
     'create'
   );
+
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    if (!token) return;
+
+    fetch(`${baseURL}/rooms/my-active`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (response) => {
+        if (response.status === 404) return;
+        if (!response.ok) throw new Error('Unable to find unfinished room');
+        setActiveRoom(await response.json());
+      })
+      .catch(() => setRecoveryError('Unable to check for an unfinished debate.'));
+  }, []);
+
+  const handleCloseActiveRoom = async () => {
+    if (!activeRoom) return;
+    const token = localStorage.getItem('token');
+    try {
+      const closeResponse = await fetch(`${baseURL}/rooms/${activeRoom.id}/close`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!closeResponse.ok) {
+        const data = await closeResponse.json().catch(() => null);
+        setRecoveryError(data?.error || 'Unable to close the unfinished debate.');
+        return;
+      }
+      setActiveRoom(null);
+      setRecoveryError('');
+    } catch {
+      setRecoveryError('Unable to close the unfinished debate.');
+    }
+  };
 
   // Handler to join a debate room by sending the room code via navigation.
   const handleJoinRoom = async () => {
@@ -90,6 +133,41 @@ const DebatePopup: React.FC<DebatePopupProps> = ({ onClose }) => {
         >
           <X size={20} />
         </button>
+
+        {activeRoom && (
+          <div className='mb-4 rounded-lg border border-border bg-muted/40 p-4' role='status'>
+            <p className='font-semibold'>Unfinished debate</p>
+            <p className='mt-1 text-sm text-muted-foreground'>Room code: {activeRoom.id}</p>
+            {activeRoom.canClose ? (
+              <div className='mt-3 flex flex-col items-start gap-1'>
+                <Button variant='link' className='h-auto px-0 py-1' onClick={handleCloseActiveRoom}>
+                  Close the last room
+                </Button>
+                <Button asChild variant='link' className='h-auto px-0 py-1'>
+                  <Link to={`/debate-room/${encodeURIComponent(activeRoom.id)}`} onClick={onClose}>
+                    Continue the debate
+                  </Link>
+                </Button>
+              </div>
+            ) : (
+              <div className='mt-3 flex flex-col items-start gap-1'>
+                <p className='text-sm text-muted-foreground'>
+                  Ask the room creator to close it before starting another.
+                </p>
+                <Button asChild variant='link' className='h-auto px-0 py-1'>
+                  <Link to={`/debate-room/${encodeURIComponent(activeRoom.id)}`} onClick={onClose}>
+                    Continue the debate
+                  </Link>
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+        {recoveryError && (
+          <p role='alert' className='mb-4 text-sm text-destructive'>
+            {recoveryError}
+          </p>
+        )}
 
         {/* Tab Navigation */}
         <div className='flex mb-6 border-b border-border'>

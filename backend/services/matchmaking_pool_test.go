@@ -1,8 +1,15 @@
 package services
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"arguehub/db"
+	"arguehub/internal/testkit"
+
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 func TestMatchmakingPoolRequiresStartAndEloOverlap(t *testing.T) {
@@ -52,6 +59,74 @@ func TestMatchmakingPoolRequiresStartAndEloOverlap(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if !poolContains(ms, farA) || !poolContains(ms, farB) {
 		t.Fatal("ratings outside each other's tolerance should remain in the pool")
+	}
+}
+
+func TestStartMatchmakingRejectsUnfinishedRoomParticipant(t *testing.T) {
+	database := testkit.ConnectMongo(t)
+	if err := db.EnsureIndexes(); err != nil {
+		t.Fatalf("ensure indexes: %v", err)
+	}
+	if _, err := database.Collection("rooms").InsertOne(context.Background(), bson.M{
+		"_id":          "existing-room",
+		"unfinished":   true,
+		"participants": []bson.M{{"id": "already-playing"}},
+	}); err != nil {
+		t.Fatalf("insert existing room: %v", err)
+	}
+
+	ms := &MatchmakingService{pool: make(map[string]*MatchmakingPool)}
+	if err := ms.AddToPool("already-playing", "Player", 1200); err != nil {
+		t.Fatalf("add to pool: %v", err)
+	}
+	if err := ms.StartMatchmaking("already-playing"); err == nil {
+		t.Fatal("expected matchmaking admission to reject an unfinished room participant")
+	}
+	ms.mutex.RLock()
+	started := ms.pool["already-playing"].StartedMatchmaking
+	ms.mutex.RUnlock()
+	if started {
+		t.Fatal("rejected user must not enter the active matchmaking pool")
+	}
+}
+
+func TestMatchedRoomUsesUnfinishedParticipantIndex(t *testing.T) {
+	database := testkit.ConnectMongo(t)
+	if err := db.EnsureIndexes(); err != nil {
+		t.Fatalf("ensure indexes: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := database.Collection("rooms").InsertOne(ctx, bson.M{
+		"_id":          "already-playing-room",
+		"unfinished":   true,
+		"participants": []bson.M{{"id": "already-playing"}},
+	}); err != nil {
+		t.Fatalf("insert existing room: %v", err)
+	}
+
+	ms := &MatchmakingService{pool: make(map[string]*MatchmakingPool)}
+	ms.createRoomForMatch(
+		&MatchmakingPool{UserID: "already-playing", Username: "A", Elo: 1200, StartedMatchmaking: true},
+		&MatchmakingPool{UserID: "waiting-player", Username: "B", Elo: 1200, StartedMatchmaking: true},
+	)
+	if poolContains(ms, "already-playing") || !poolContains(ms, "waiting-player") {
+		t.Fatal("only the user with an unfinished room should be removed from the requeued pair")
+	}
+
+	ms.createRoomForMatch(
+		&MatchmakingPool{UserID: "new-player-a", Username: "C", Elo: 1200, StartedMatchmaking: true},
+		&MatchmakingPool{UserID: "new-player-b", Username: "D", Elo: 1200, StartedMatchmaking: true},
+	)
+	var room bson.M
+	if err := database.Collection("rooms").FindOne(ctx, bson.M{
+		"participants.id": "new-player-a",
+		"unfinished":      true,
+	}).Decode(&room); err != nil {
+		t.Fatalf("load matched room: %v", err)
+	}
+	participants, ok := room["participants"].(primitive.A)
+	if !ok || len(participants) != 2 {
+		t.Fatalf("matched room participants = %#v, want both users", room["participants"])
 	}
 }
 

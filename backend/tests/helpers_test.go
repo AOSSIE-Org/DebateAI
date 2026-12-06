@@ -36,7 +36,10 @@ func newAppRouter() *gin.Engine {
 	authed := router.Group("/")
 	authed.Use(middlewares.AuthMiddleware(testkit.ConfigPath()))
 	authed.PUT("/user/updateprofile", routes.UpdateProfileRouteHandler)
+	authed.GET("/rooms/my-active", routes.GetMyActiveRoomHandler)
 	authed.POST("/rooms", routes.CreateRoomHandler)
+	authed.POST("/rooms/:id/close", routes.CloseRoomHandler)
+	authed.POST("/rooms/:id/join", routes.JoinRoomHandler)
 	return router
 }
 

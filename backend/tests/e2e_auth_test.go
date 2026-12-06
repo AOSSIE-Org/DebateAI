@@ -3,19 +3,25 @@ package tests
 import (
 	"context"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
+	"arguehub/db"
 	"arguehub/internal/testkit"
 	"arguehub/models"
 	"arguehub/structs"
 
 	"github.com/golang-jwt/jwt/v5"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 func TestAuthDatabaseFlow(t *testing.T) {
 	database := testkit.ConnectMongo(t)
+	if err := db.EnsureIndexes(); err != nil {
+		t.Fatalf("ensure indexes: %v", err)
+	}
 	testkit.StartSMTP(t)
 	router := newAppRouter()
 
@@ -156,6 +162,133 @@ func TestAuthDatabaseFlow(t *testing.T) {
 	}
 	if stored["ownerId"] != updated.ID.Hex() {
 		t.Fatalf("room owner = %#v, want %s", stored["ownerId"], updated.ID.Hex())
+	}
+
+	rec = perform(router, http.MethodPost, "/rooms", map[string]string{"type": "public"}, authHeader)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("second room create status = %d, want %d, body %s", rec.Code, http.StatusConflict, rec.Body.String())
+	}
+	if _, err := database.Collection("rooms").InsertOne(ctx, bson.M{
+		"_id":          "second-room",
+		"unfinished":   true,
+		"participants": []bson.M{{"id": "another-user"}},
+	}); err != nil {
+		t.Fatalf("insert second room: %v", err)
+	}
+	rec = perform(router, http.MethodPost, "/rooms/second-room/join", nil, authHeader)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("join second room status = %d, want %d, body %s", rec.Code, http.StatusConflict, rec.Body.String())
+	}
+
+	rec = perform(router, http.MethodGet, "/rooms/my-active", nil, authHeader)
+	if rec.Code != http.StatusOK || decodeBody(t, rec)["id"] != roomID {
+		t.Fatalf("get own unfinished room = %d %s", rec.Code, rec.Body.String())
+	}
+
+	otherToken := signSubjectToken(t, "other@debateai.test", time.Now().Add(time.Hour))
+	otherAuth := map[string]string{"Authorization": "Bearer " + otherToken}
+	rec = perform(router, http.MethodGet, "/rooms/my-active", nil, otherAuth)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("get another user's room = %d %s, want 404", rec.Code, rec.Body.String())
+	}
+	rec = perform(router, http.MethodPost, "/rooms/"+roomID+"/close", nil, otherAuth)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-creator close status = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	rec = perform(router, http.MethodPost, "/rooms/"+roomID+"/close", nil, authHeader)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("creator close status = %d %s", rec.Code, rec.Body.String())
+	}
+	var closed bson.M
+	if err := database.Collection("rooms").FindOne(ctx, bson.M{"_id": roomID}).Decode(&closed); err != nil {
+		t.Fatalf("load closed room: %v", err)
+	}
+	if closed["unfinished"] != false {
+		t.Fatalf("closed room unfinished = %#v, want false", closed["unfinished"])
+	}
+	rec = perform(router, http.MethodGet, "/rooms/my-active", nil, authHeader)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("get room after close = %d %s, want 404", rec.Code, rec.Body.String())
+	}
+	rec = perform(router, http.MethodPost, "/rooms", map[string]string{"type": "public"}, authHeader)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("room create after close status = %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestEnsureIndexesBackfillsLegacyRoomsAndEnforcesUniqueParticipants(t *testing.T) {
+	database := testkit.ConnectMongo(t)
+	ctx := context.Background()
+	if _, err := database.Collection("rooms").InsertMany(ctx, []interface{}{
+		bson.M{"_id": "legacy-open", "participants": []bson.M{{"id": "legacy-user"}}},
+		bson.M{"_id": "legacy-completed", "status": "completed", "participants": []bson.M{{"id": "completed-user"}}},
+	}); err != nil {
+		t.Fatalf("insert legacy rooms: %v", err)
+	}
+	if err := db.EnsureIndexes(); err != nil {
+		t.Fatalf("ensure indexes and migrate legacy rooms: %v", err)
+	}
+
+	var open, completed bson.M
+	if err := database.Collection("rooms").FindOne(ctx, bson.M{"_id": "legacy-open"}).Decode(&open); err != nil {
+		t.Fatalf("load legacy open room: %v", err)
+	}
+	if unfinished, ok := open["unfinished"].(bool); !ok || !unfinished {
+		t.Fatalf("legacy open unfinished = %#v, want true", open["unfinished"])
+	}
+	if err := database.Collection("rooms").FindOne(ctx, bson.M{"_id": "legacy-completed"}).Decode(&completed); err != nil {
+		t.Fatalf("load legacy completed room: %v", err)
+	}
+	if unfinished, ok := completed["unfinished"].(bool); !ok || unfinished {
+		t.Fatalf("legacy completed unfinished = %#v, want false", completed["unfinished"])
+	}
+
+	_, err := database.Collection("rooms").InsertOne(ctx, bson.M{
+		"_id":          "duplicate-legacy-style",
+		"participants": []bson.M{{"id": "legacy-user"}},
+	})
+	if !mongo.IsDuplicateKeyError(err) {
+		t.Fatalf("legacy-style duplicate insert error = %v, want duplicate-key error", err)
+	}
+}
+
+func TestUnfinishedRoomIndexSerializesConcurrentClaims(t *testing.T) {
+	database := testkit.ConnectMongo(t)
+	if err := db.EnsureIndexes(); err != nil {
+		t.Fatalf("ensure indexes: %v", err)
+	}
+
+	var wait sync.WaitGroup
+	results := make(chan error, 2)
+	for _, roomID := range []string{"concurrent-room-a", "concurrent-room-b"} {
+		wait.Add(1)
+		go func(roomID string) {
+			defer wait.Done()
+			_, err := database.Collection("rooms").InsertOne(context.Background(), bson.M{
+				"_id":          roomID,
+				"unfinished":   true,
+				"participants": []bson.M{{"id": "concurrent-user"}},
+			})
+			results <- err
+		}(roomID)
+	}
+	wait.Wait()
+	close(results)
+
+	successes, conflicts := 0, 0
+	for err := range results {
+		switch {
+		case err == nil:
+			successes++
+		case mongo.IsDuplicateKeyError(err):
+			conflicts++
+		default:
+			t.Fatalf("concurrent room insert: %v", err)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("concurrent claims successes=%d conflicts=%d, want 1 each", successes, conflicts)
 	}
 }
 

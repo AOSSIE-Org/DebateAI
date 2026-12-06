@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"arguehub/db"
 	"arguehub/internal/testkit"
 	"arguehub/models"
 	"arguehub/utils"
@@ -16,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	gorilla "github.com/gorilla/websocket"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 func TestWebsocketBroadcastReachesOtherClient(t *testing.T) {
@@ -30,15 +32,21 @@ func TestWebsocketBroadcastReachesOtherClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert alice: %v", err)
 	}
-	if _, err := database.Collection("users").InsertOne(ctx, bob); err != nil {
+	bobResult, err := database.Collection("users").InsertOne(ctx, bob)
+	if err != nil {
 		t.Fatalf("insert bob: %v", err)
 	}
 
 	roomID := "room-broadcast-1"
 	_, err = database.Collection("rooms").InsertOne(ctx, bson.M{
-		"_id":     roomID,
-		"type":    "public",
-		"ownerId": aliceResult.InsertedID,
+		"_id":        roomID,
+		"type":       "public",
+		"ownerId":    aliceResult.InsertedID.(primitive.ObjectID).Hex(),
+		"unfinished": true,
+		"participants": []bson.M{
+			{"id": aliceResult.InsertedID.(primitive.ObjectID).Hex()},
+			{"id": bobResult.InsertedID.(primitive.ObjectID).Hex()},
+		},
 	})
 	if err != nil {
 		t.Fatalf("insert room: %v", err)
@@ -88,11 +96,85 @@ func TestWebsocketBroadcastReachesOtherClient(t *testing.T) {
 			}
 			if msg["type"] == "message" && msg["content"] == "ping-from-alice" && msg["username"] == "Alice" {
 				assertSenderDoesNotReceive(t, aliceMsgs, "ping-from-alice")
+				_ = aliceConn.Close()
+				_ = bobConn.Close()
+				var persistedRoom bson.M
+				if err := database.Collection("rooms").FindOne(ctx, bson.M{"_id": roomID}).Decode(&persistedRoom); err != nil {
+					t.Fatalf("load room after disconnect: %v", err)
+				}
+				if persistedRoom["unfinished"] != true {
+					t.Fatalf("disconnect marked room finished: unfinished = %#v", persistedRoom["unfinished"])
+				}
 				return
 			}
 		case <-deadline:
 			t.Fatal("bob did not receive alice's chat message")
 		}
+	}
+}
+
+func TestMarkRoomFinishedAllowsParticipationAgain(t *testing.T) {
+	database := testkit.ConnectMongo(t)
+	if err := db.EnsureIndexes(); err != nil {
+		t.Fatalf("ensure indexes: %v", err)
+	}
+	ctx := context.Background()
+	userID := "finished-debate-user"
+	if _, err := database.Collection("rooms").InsertOne(ctx, bson.M{
+		"_id":          "finished-room",
+		"unfinished":   true,
+		"participants": []bson.M{{"id": userID}},
+	}); err != nil {
+		t.Fatalf("insert unfinished room: %v", err)
+	}
+
+	if err := markRoomFinished("finished-room"); err != nil {
+		t.Fatalf("mark room finished: %v", err)
+	}
+	if err := markRoomFinished("finished-room"); err != nil {
+		t.Fatalf("repeat completion: %v", err)
+	}
+	if _, err := database.Collection("rooms").InsertOne(ctx, bson.M{
+		"_id":          "next-room",
+		"unfinished":   true,
+		"participants": []bson.M{{"id": userID}},
+	}); err != nil {
+		t.Fatalf("participate after completion: %v", err)
+	}
+}
+
+func TestCloseRoomFinishesInMemoryRoom(t *testing.T) {
+	database := testkit.ConnectMongo(t)
+	if err := db.EnsureIndexes(); err != nil {
+		t.Fatalf("ensure indexes: %v", err)
+	}
+	const roomID = "explicitly-closed-room"
+	if _, err := database.Collection("rooms").InsertOne(context.Background(), bson.M{
+		"_id":          roomID,
+		"unfinished":   true,
+		"participants": []bson.M{{"id": "room-creator"}},
+	}); err != nil {
+		t.Fatalf("insert unfinished room: %v", err)
+	}
+
+	room := &Room{Clients: make(map[*gorilla.Conn]*Client), Phase: "openingFor"}
+	roomsMutex.Lock()
+	rooms[roomID] = room
+	roomsMutex.Unlock()
+	t.Cleanup(func() {
+		roomsMutex.Lock()
+		delete(rooms, roomID)
+		roomsMutex.Unlock()
+	})
+
+	if err := CloseRoom(roomID); err != nil {
+		t.Fatalf("close room: %v", err)
+	}
+	room.Mutex.Lock()
+	phase := room.Phase
+	room.Mutex.Unlock()
+	if phase != "finished" {
+		t.Fatalf("in-memory phase = %q, want finished", phase)
 	}
 }
 
