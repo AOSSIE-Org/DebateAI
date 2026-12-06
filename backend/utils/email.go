@@ -37,11 +37,11 @@ func SendVerificationEmail(email, code string) error {
 	msg := []byte(fmt.Sprintf(
 		"To: %s\r\n"+
 			"From: %s <%s>\r\n"+
-			"Subject: Verify Your ArgueHub Account\r\n"+
+			"Subject: Verify Your DebateAI Account\r\n"+
 			"MIME-Version: 1.0\r\n"+
 			"Content-Type: text/html; charset=\"UTF-8\"\r\n"+
 			"\r\n"+
-			"<h2>Welcome to ArgueHub!</h2>\r\n"+
+			"<h2>Welcome to DebateAI!</h2>\r\n"+
 			"<p>Your verification code is: <strong>%s</strong></p>\r\n"+
 			"<p><em>This code will expire in 24 hours.</em></p>\r\n",
 		email, cfg.SMTP.SenderName, cfg.SMTP.SenderEmail, code))
@@ -66,7 +66,7 @@ func SendPasswordResetEmail(email, code string) error {
 	msg := []byte(fmt.Sprintf(
 		"To: %s\r\n"+
 			"From: %s <%s>\r\n"+
-			"Subject: ArgueHub Password Reset\r\n"+
+			"Subject: DebateAI Password Reset\r\n"+
 			"MIME-Version: 1.0\r\n"+
 			"Content-Type: text/html; charset=\"UTF-8\"\r\n"+
 			"\r\n"+
