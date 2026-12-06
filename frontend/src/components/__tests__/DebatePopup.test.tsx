@@ -88,6 +88,19 @@ describe('DebatePopup', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('continues to the unfinished room', async () => {
+    localStorage.setItem('token', 'tok');
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      jsonResponse({ id: 'old-room', canClose: true })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    renderPopup();
+
+    await userEvent.click(await screen.findByRole('link', { name: 'Continue the debate' }));
+
+    expect(await screen.findByText('debate room page: old-room')).toBeInTheDocument();
+  });
+
   it('asks the user to sign in when there is no token', async () => {
     const alertMock = vi.spyOn(window, 'alert').mockImplementation(() => {});
     const fetchMock = vi.fn();

@@ -1,6 +1,6 @@
 import config from "../config/config";
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { X } from 'lucide-react';
 import RoomBrowser from './RoomBrowser';
 import Matchmaking from './Matchmaking';
@@ -143,12 +143,22 @@ const DebatePopup: React.FC<DebatePopupProps> = ({ onClose }) => {
                 <Button variant='link' className='h-auto px-0 py-1' onClick={handleCloseActiveRoom}>
                   Close the last room
                 </Button>
+                <Button asChild variant='link' className='h-auto px-0 py-1'>
+                  <Link to={`/debate-room/${encodeURIComponent(activeRoom.id)}`} onClick={onClose}>
+                    Continue the debate
+                  </Link>
+                </Button>
               </div>
             ) : (
               <div className='mt-3 flex flex-col items-start gap-1'>
                 <p className='text-sm text-muted-foreground'>
                   Ask the room creator to close it before starting another.
                 </p>
+                <Button asChild variant='link' className='h-auto px-0 py-1'>
+                  <Link to={`/debate-room/${encodeURIComponent(activeRoom.id)}`} onClick={onClose}>
+                    Continue the debate
+                  </Link>
+                </Button>
               </div>
             )}
           </div>
