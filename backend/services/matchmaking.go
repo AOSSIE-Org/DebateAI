@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"log"
 	"math"
 	"sync"
 	"time"
@@ -74,6 +75,18 @@ func (ms *MatchmakingService) AddToPool(userID, username string, elo int) error 
 
 // StartMatchmaking starts the matchmaking process for a user
 func (ms *MatchmakingService) StartMatchmaking(userID string) error {
+	if db.MongoDatabase != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		hasUnfinishedRoom, err := ms.userHasUnfinishedRoom(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("check existing debates before matchmaking: %w", err)
+		}
+		if hasUnfinishedRoom {
+			return fmt.Errorf("user already has an unfinished online debate")
+		}
+	}
+
 	ms.mutex.Lock()
 	defer ms.mutex.Unlock()
 
@@ -187,6 +200,22 @@ func (ms *MatchmakingService) createRoomForMatch(user1, user2 *MatchmakingPool) 
 		return
 	}
 	roomCollection := db.MongoDatabase.Collection("rooms")
+	hasRoom1, err1 := ms.userHasUnfinishedRoom(ctx, user1.UserID)
+	hasRoom2, err2 := ms.userHasUnfinishedRoom(ctx, user2.UserID)
+	if err1 != nil || err2 != nil {
+		ms.restoreMatchedUsers(user1, user2, false, false)
+		if err1 != nil {
+			log.Printf("failed to check existing debates for %s: %v", user1.UserID, err1)
+		}
+		if err2 != nil {
+			log.Printf("failed to check existing debates for %s: %v", user2.UserID, err2)
+		}
+		return
+	}
+	if hasRoom1 || hasRoom2 {
+		ms.restoreMatchedUsers(user1, user2, hasRoom1, hasRoom2)
+		return
+	}
 
 	// Create room with both participants
 	room := bson.M{
@@ -204,16 +233,14 @@ func (ms *MatchmakingService) createRoomForMatch(user1, user2 *MatchmakingPool) 
 				"elo":      user2.Elo,
 			},
 		},
-		"createdAt": time.Now(),
-		"status":    "waiting", // waiting, active, completed
+		"createdAt":  time.Now(),
+		"status":     "waiting", // waiting, active, completed
+		"unfinished": true,
 	}
 	// Insert the room directly
 	_, err := roomCollection.InsertOne(ctx, room)
 	if err != nil {
-		ms.mutex.Lock()
-		ms.pool[user1.UserID] = user1
-		ms.pool[user2.UserID] = user2
-		ms.mutex.Unlock()
+		ms.restoreAfterRoomInsertFailure(user1, user2, ctx)
 		return
 	}
 	// Remove both users from the pool
@@ -224,6 +251,40 @@ func (ms *MatchmakingService) createRoomForMatch(user1, user2 *MatchmakingPool) 
 	if roomCreatedCallback != nil {
 		roomCreatedCallback(roomID, participantUserIDs)
 	}
+}
+
+func (ms *MatchmakingService) userHasUnfinishedRoom(ctx context.Context, userID string) (bool, error) {
+	count, err := db.MongoDatabase.Collection("rooms").CountDocuments(ctx, bson.M{
+		"participants.id": userID,
+		"unfinished":      bson.M{"$in": bson.A{true, nil}},
+	})
+	return count > 0, err
+}
+
+func (ms *MatchmakingService) restoreMatchedUsers(user1, user2 *MatchmakingPool, active1, active2 bool) {
+	ms.mutex.Lock()
+	defer ms.mutex.Unlock()
+	if !active1 {
+		ms.pool[user1.UserID] = user1
+	}
+	if !active2 {
+		ms.pool[user2.UserID] = user2
+	}
+}
+
+func (ms *MatchmakingService) restoreAfterRoomInsertFailure(user1, user2 *MatchmakingPool, ctx context.Context) {
+	active1, err1 := ms.userHasUnfinishedRoom(ctx, user1.UserID)
+	active2, err2 := ms.userHasUnfinishedRoom(ctx, user2.UserID)
+	if err1 != nil || err2 != nil {
+		if err1 != nil {
+			log.Printf("failed to check existing debates for %s after matchmaking insert failure: %v", user1.UserID, err1)
+		}
+		if err2 != nil {
+			log.Printf("failed to check existing debates for %s after matchmaking insert failure: %v", user2.UserID, err2)
+		}
+		active1, active2 = false, false
+	}
+	ms.restoreMatchedUsers(user1, user2, active1, active2)
 }
 
 // cleanupInactiveUsers removes users who have been inactive for too long

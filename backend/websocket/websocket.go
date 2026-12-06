@@ -353,7 +353,11 @@ func WebsocketHandler(c *gin.Context) {
 	// Create the room if it doesn't exist.
 	roomCollection := db.MongoDatabase.Collection("rooms")
 	var persistedRoom struct {
-		OwnerID string `bson:"ownerId"`
+		OwnerID      string `bson:"ownerId"`
+		Unfinished   bool   `bson:"unfinished"`
+		Participants []struct {
+			ID string `bson:"id"`
+		} `bson:"participants"`
 	}
 	lookupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -365,6 +369,25 @@ func WebsocketHandler(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load room"})
 		}
 		return
+	}
+
+	isSpectator := strings.EqualFold(c.Query("spectator"), "true")
+	if !isSpectator {
+		if !persistedRoom.Unfinished {
+			c.JSON(http.StatusGone, gin.H{"error": "Room is already finished"})
+			return
+		}
+		isParticipant := false
+		for _, participant := range persistedRoom.Participants {
+			if participant.ID == userID {
+				isParticipant = true
+				break
+			}
+		}
+		if !isParticipant {
+			c.JSON(http.StatusForbidden, gin.H{"error": "User is not a participant in this room"})
+			return
+		}
 	}
 
 	roomsMutex.Lock()
@@ -385,9 +408,6 @@ func WebsocketHandler(c *gin.Context) {
 		return
 	}
 
-	// Check if this is a spectator connection (they want to receive video streams)
-	// Allow spectators to connect even if room has 2 debaters
-	isSpectator := strings.EqualFold(c.Query("spectator"), "true")
 	room.Mutex.Lock()
 	currentDebaters := 0
 	for _, existing := range room.Clients {
@@ -774,6 +794,18 @@ func handlePhaseChange(room *Room, conn *websocket.Conn, message Message, roomID
 		return
 	}
 
+	if message.Phase == "finished" {
+		if err := markRoomFinished(roomID); err != nil {
+			room.Mutex.Unlock()
+			log.Printf("failed to persist completion for room %s: %v", roomID, err)
+			_ = sender.SafeWriteJSON(map[string]interface{}{
+				"type":   "phaseChangeRejected",
+				"reason": "the debate could not be marked complete",
+			})
+			return
+		}
+	}
+
 	room.Phase = message.Phase
 	if currentPhase == setupPhase {
 		if room.DebaterRoles == nil {
@@ -819,6 +851,51 @@ func handlePhaseChange(room *Room, conn *websocket.Conn, message Message, roomID
 		if err := recipient.SafeWriteJSON(phaseMessage); err != nil {
 		}
 	}
+}
+
+func markRoomFinished(roomID string) error {
+	if db.MongoDatabase == nil {
+		return errors.New("MongoDB is not initialized")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	roomsCollection := db.MongoDatabase.Collection("rooms")
+	result, err := roomsCollection.UpdateOne(ctx,
+		bson.M{"_id": roomID},
+		bson.M{"$set": bson.M{"unfinished": false}},
+	)
+	if err != nil {
+		return err
+	}
+	if result.MatchedCount == 0 {
+		return mongo.ErrNoDocuments
+	}
+	return nil
+}
+
+// CloseRoom completes a room and notifies clients connected to this server.
+func CloseRoom(roomID string) error {
+	if err := markRoomFinished(roomID); err != nil {
+		return err
+	}
+
+	roomsMutex.Lock()
+	room := rooms[roomID]
+	roomsMutex.Unlock()
+	if room == nil {
+		return nil
+	}
+
+	room.Mutex.Lock()
+	room.Phase = "finished"
+	room.Mutex.Unlock()
+	for _, client := range snapshotRecipients(room, nil) {
+		if err := client.SafeWriteJSON(Message{Type: "phaseChange", Phase: "finished"}); err != nil {
+			log.Printf("failed to notify client that room %s was closed: %v", roomID, err)
+		}
+	}
+	return nil
 }
 
 // handleTopicChange handles topic changes
@@ -984,6 +1061,21 @@ func getUserDetails(email string) (string, string, string, int, error) {
 
 // handleConcede handles concede requests
 func handleConcede(room *Room, conn *websocket.Conn, message Message, client *Client, roomID string) {
+	room.Mutex.Lock()
+	isDebater := room.Clients[conn] == client && !client.IsSpectator && room.Phase != "finished"
+	room.Mutex.Unlock()
+	if !isDebater {
+		return
+	}
+	if err := markRoomFinished(roomID); err != nil {
+		log.Printf("failed to persist conceded room %s as completed: %v", roomID, err)
+		_ = client.SafeWriteJSON(map[string]string{"type": "error", "error": "Unable to complete this debate"})
+		return
+	}
+	room.Mutex.Lock()
+	room.Phase = "finished"
+	room.Mutex.Unlock()
+
 	// Broadcast concede message to all clients (including spectators)
 	broadcastMessage := Message{
 		Type:     "concede",

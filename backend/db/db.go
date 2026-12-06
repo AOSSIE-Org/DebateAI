@@ -61,6 +61,33 @@ func EnsureIndexes() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	roomsCol := MongoDatabase.Collection("rooms")
+	if _, err := roomsCol.UpdateMany(ctx,
+		bson.M{"unfinished": bson.M{"$exists": false}, "status": "completed"},
+		bson.M{"$set": bson.M{"unfinished": false}},
+	); err != nil {
+		return fmt.Errorf("failed to mark completed rooms: %w", err)
+	}
+	if _, err := roomsCol.UpdateMany(ctx,
+		bson.M{"unfinished": bson.M{"$exists": false}},
+		bson.M{"$set": bson.M{"unfinished": true}},
+	); err != nil {
+		return fmt.Errorf("failed to backfill unfinished rooms: %w", err)
+	}
+	roomIndex := mongo.IndexModel{
+		Keys: bson.D{{Key: "participants.id", Value: 1}},
+		Options: options.Index().
+			SetUnique(true).
+			SetName("unique_unfinished_room_participant").
+			SetPartialFilterExpression(bson.M{"$or": bson.A{
+				bson.M{"unfinished": true},
+				bson.M{"unfinished": nil},
+			}}),
+	}
+	if _, err := roomsCol.Indexes().CreateOne(ctx, roomIndex); err != nil {
+		return fmt.Errorf("failed to create unfinished room participant index: %w", err)
+	}
+
 	usersCol := MongoDatabase.Collection("users")
 
 	indexModel := mongo.IndexModel{

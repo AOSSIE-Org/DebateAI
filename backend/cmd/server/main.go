@@ -139,7 +139,9 @@ func setupRouter(cfg *config.Config, configPath string) *gin.Engine {
 		routes.SetupCoachRoutes(auth)
 
 		auth.GET("/rooms", routes.GetRoomsHandler)
+		auth.GET("/rooms/my-active", routes.GetMyActiveRoomHandler)
 		auth.POST("/rooms", routes.CreateRoomHandler)
+		auth.POST("/rooms/:id/close", routes.CloseRoomHandler)
 		auth.POST("/rooms/:id/join", routes.JoinRoomHandler)
 		auth.GET("/rooms/:id/participants", routes.GetRoomParticipantsHandler)
 
