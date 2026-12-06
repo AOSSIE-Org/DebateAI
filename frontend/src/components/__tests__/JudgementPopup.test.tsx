@@ -100,6 +100,24 @@ describe('JudgmentPopup', () => {
     expect(screen.queryByText('Pros and Cons Challenge')).toBeNull();
   });
 
+  it.each([
+    ['for', 'Pros and Cons Challenge', 'Strengthen Argument'],
+    ['against', 'Strengthen Argument', 'Pros and Cons Challenge'],
+  ] as const)('recommends skills based on the %s player’s performance', (localRole, recommended, otherSkill) => {
+    renderPopup({
+      localRole,
+      judgment: {
+        ...forAgainstJudgment,
+        opening_statement: { for: s(9, 'Clear opening'), against: s(4, 'Weak opening') },
+        cross_examination_questions: { for: s(4, 'Poor questions'), against: s(9, 'Good questions') },
+        cross_examination_answers: { for: s(5, 'Poor answers'), against: s(9, 'Good answers') },
+        closing: { for: s(9, 'Strong close'), against: s(5, 'Weak close') },
+      },
+    });
+    expect(screen.getByText(recommended)).toBeInTheDocument();
+    expect(screen.queryByText(otherSkill)).toBeNull();
+  });
+
   it('recommends both skills when nothing stands out', () => {
     renderPopup();
     expect(screen.getByText('Strengthen Argument')).toBeInTheDocument();

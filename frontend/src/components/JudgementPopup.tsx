@@ -293,49 +293,50 @@ const player2RatingSummary =
   // Logic to recommend skills based on performance
   const recommendSkills = (): CoachSkill[] => {
     const recommended: CoachSkill[] = [];
-    const player1Scores = {
-      opening: getScoreAndReason('opening_statement', 'player1').score,
+    const localPlayer = !isUserBotFormat && localRole === 'against' ? 'player2' : 'player1';
+    const localScores = {
+      opening: getScoreAndReason('opening_statement', localPlayer).score,
       cross_questions: isUserBotFormat
-        ? getScoreAndReason('cross_examination', 'player1').score
-        : getScoreAndReason('cross_examination_questions', 'player1').score,
+        ? getScoreAndReason('cross_examination', localPlayer).score
+        : getScoreAndReason('cross_examination_questions', localPlayer).score,
       cross_answers: isUserBotFormat
-        ? getScoreAndReason('answers', 'player1').score
-        : getScoreAndReason('cross_examination_answers', 'player1').score,
-      closing: getScoreAndReason('closing', 'player1').score,
+        ? getScoreAndReason('answers', localPlayer).score
+        : getScoreAndReason('cross_examination_answers', localPlayer).score,
+      closing: getScoreAndReason('closing', localPlayer).score,
     };
-    const player1Reasons = {
-      opening: (getScoreAndReason('opening_statement', 'player1').reason || '').toLowerCase(),
+    const localReasons = {
+      opening: (getScoreAndReason('opening_statement', localPlayer).reason || '').toLowerCase(),
       cross_questions: isUserBotFormat
-        ? (getScoreAndReason('cross_examination', 'player1').reason || '').toLowerCase()
-        : (getScoreAndReason('cross_examination_questions', 'player1').reason || '').toLowerCase(),
+        ? (getScoreAndReason('cross_examination', localPlayer).reason || '').toLowerCase()
+        : (getScoreAndReason('cross_examination_questions', localPlayer).reason || '').toLowerCase(),
       cross_answers: isUserBotFormat
-        ? (getScoreAndReason('answers', 'player1').reason || '').toLowerCase()
-        : (getScoreAndReason('cross_examination_answers', 'player1').reason || '').toLowerCase(),
-      closing: (getScoreAndReason('closing', 'player1').reason || '').toLowerCase(),
+        ? (getScoreAndReason('answers', localPlayer).reason || '').toLowerCase()
+        : (getScoreAndReason('cross_examination_answers', localPlayer).reason || '').toLowerCase(),
+      closing: (getScoreAndReason('closing', localPlayer).reason || '').toLowerCase(),
     };
 
     // Strengthen Argument: Low scores in opening/closing or weak argument-related feedback
     if (
-      player1Scores.opening <= 6 ||
-      player1Scores.closing <= 6 ||
-      player1Reasons.opening.includes('weak') ||
-      player1Reasons.opening.includes('unclear') ||
-      player1Reasons.opening.includes('persuasive') ||
-      player1Reasons.closing.includes('weak') ||
-      player1Reasons.closing.includes('unclear') ||
-      player1Reasons.closing.includes('persuasive')
+      localScores.opening <= 6 ||
+      localScores.closing <= 6 ||
+      localReasons.opening.includes('weak') ||
+      localReasons.opening.includes('unclear') ||
+      localReasons.opening.includes('persuasive') ||
+      localReasons.closing.includes('weak') ||
+      localReasons.closing.includes('unclear') ||
+      localReasons.closing.includes('persuasive')
     ) {
       recommended.push(coachSkills[0]);
     }
 
     // Pros and Cons Challenge: Low scores in cross-examination or critical thinking-related feedback
     if (
-      player1Scores.cross_questions <= 6 ||
-      player1Scores.cross_answers <= 6 ||
-      player1Reasons.cross_questions.includes('relevance') ||
-      player1Reasons.cross_questions.includes('thinking') ||
-      player1Reasons.cross_answers.includes('coherence') ||
-      player1Reasons.cross_answers.includes('evasion')
+      localScores.cross_questions <= 6 ||
+      localScores.cross_answers <= 6 ||
+      localReasons.cross_questions.includes('relevance') ||
+      localReasons.cross_questions.includes('thinking') ||
+      localReasons.cross_answers.includes('coherence') ||
+      localReasons.cross_answers.includes('evasion')
     ) {
       recommended.push(coachSkills[1]);
     }
