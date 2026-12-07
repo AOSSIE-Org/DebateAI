@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -195,147 +196,18 @@ func SubmitTranscripts(
 			return nil, fmt.Errorf("AI judge returned an invalid judgment: %w", err)
 		}
 
-		// Store the result
+		// Store the judgment result only after all transcript, rating, team Elo,
+		// and gamification writes succeed so a transient failure can be retried.
+		ratingSummary, err = finalizeJudgedDebate(ctx, roomID, teamDebate, forSubmission, againstSubmission, debateTopic, result)
+		if err != nil {
+			return nil, err
+		}
+
 		resultDoc := models.DebateResult{
 			RoomID:    roomID,
 			Result:    result,
 			CreatedAt: time.Now(),
 		}
-		// NOTE: the judgment result is inserted only AFTER all transcript and
-		// rating writes below succeed. Inserting it here would let the early
-		// "result already exists" guard short-circuit a retry and leave the
-		// debate partly saved if any write below failed transiently.
-
-		// Save the debate transcript for both users
-		// First, get user IDs for both participants
-		userCollection := db.MongoDatabase.Collection("users")
-		savedTranscriptsCollection := db.MongoDatabase.Collection("saved_debate_transcripts")
-
-		var forUser, againstUser models.User
-		errFor := findUserByIdentifier(ctx, userCollection, forSubmission.Email, &forUser)
-		errAgainst := findUserByIdentifier(ctx, userCollection, againstSubmission.Email, &againstUser)
-
-		if errFor == nil && errAgainst == nil {
-			// Check if transcripts have already been saved for this room to prevent duplicates
-			var existingTranscript models.SavedDebateTranscript
-			judgeResponse := make(map[string]interface{})
-			topic := debateTopic
-			if err := json.Unmarshal([]byte(result), &judgeResponse); err == nil {
-				if value, ok := judgeResponse["topic"].(string); ok {
-					if value = strings.TrimSpace(value); value != "" {
-						topic = value
-					}
-				}
-			}
-			if topic == "" {
-				topic = resolveDebateTopic(ctx, roomID, forSubmission, againstSubmission)
-			}
-			err = savedTranscriptsCollection.FindOne(ctx, bson.M{
-				"topic": topic,
-				"$or": []bson.M{
-					{"userId": forUser.ID, "opponent": againstUser.Email},
-					{"userId": againstUser.ID, "opponent": forUser.Email},
-				},
-				"createdAt": bson.M{"$gte": time.Now().Add(-5 * time.Minute)}, // Check for recent transcripts (within 5 minutes)
-			}).Decode(&existingTranscript)
-
-			if err == mongo.ErrNoDocuments {
-				// No existing transcript found, proceed with saving
-				var judgment struct {
-					Verdict struct {
-						Winner string `json:"winner"`
-					} `json:"verdict"`
-				}
-				if err := json.Unmarshal([]byte(result), &judgment); err != nil {
-					return nil, fmt.Errorf("failed to read validated judgment winner: %w", err)
-				}
-
-				resultFor, resultAgainst := "draw", "draw"
-				switch judgment.Verdict.Winner {
-				case "For":
-					resultFor, resultAgainst = "win", "loss"
-				case "Against":
-					resultFor, resultAgainst = "loss", "win"
-				}
-				if teamDebate != nil {
-					if err := saveTeammateTranscripts(ctx, userCollection, teamDebate, "for", forUser.Email, againstUser.Email, topic, resultFor, forSubmission.Transcripts); err != nil {
-						return nil, err
-					}
-					if err := saveTeammateTranscripts(ctx, userCollection, teamDebate, "against", againstUser.Email, forUser.Email, topic, resultAgainst, againstSubmission.Transcripts); err != nil {
-						return nil, err
-					}
-				}
-				// Save transcript for "for" user
-				err = SaveDebateTranscript(
-					forUser.ID,
-					forUser.Email,
-					"user_vs_user",
-					topic,
-					againstUser.Email,
-					resultFor,
-					[]models.Message{}, // You might want to reconstruct messages from transcripts
-					forSubmission.Transcripts,
-				)
-				if err != nil {
-					return nil, fmt.Errorf("failed to save For-side debate transcript: %w", err)
-				}
-
-				// Save transcript for "against" user
-				err = SaveDebateTranscript(
-					againstUser.ID,
-					againstUser.Email,
-					"user_vs_user",
-					topic,
-					forUser.Email,
-					resultAgainst,
-					[]models.Message{}, // You might want to reconstruct messages from transcripts
-					againstSubmission.Transcripts,
-				)
-				if err != nil {
-					return nil, fmt.Errorf("failed to save Against-side debate transcript: %w", err)
-				}
-
-				// Update ratings based on the result
-				outcomeFor := 0.5
-				switch strings.ToLower(resultFor) {
-				case "win":
-					outcomeFor = 1.0
-				case "loss":
-					outcomeFor = 0.0
-				}
-
-				debateRecord, opponentRecord, ratingErr := UpdateRatings(forUser.ID, againstUser.ID, outcomeFor, time.Now())
-				if ratingErr != nil {
-					return nil, fmt.Errorf("failed to update debate ratings: %w", ratingErr)
-				}
-				debateRecord.Topic = topic
-				debateRecord.Result = resultFor
-				opponentRecord.Topic = topic
-				opponentRecord.Result = resultAgainst
-
-				records := []interface{}{debateRecord, opponentRecord}
-				if _, insertErr := db.MongoDatabase.Collection("debates").InsertMany(ctx, records); insertErr != nil {
-					return nil, fmt.Errorf("failed to save debate rating history: %w", insertErr)
-				}
-
-				ratingSummary = map[string]interface{}{
-					"for": map[string]float64{
-						"rating": debateRecord.PostRating,
-						"change": debateRecord.RatingChange,
-					},
-					"against": map[string]float64{
-						"rating": opponentRecord.PostRating,
-						"change": opponentRecord.RatingChange,
-					},
-				}
-			} else if err != nil {
-				return nil, fmt.Errorf("failed to check for previously saved debate transcript: %w", err)
-			}
-		}
-
-		// All transcript and rating writes have succeeded; persist the result
-		// now so a transient failure above leaves no result behind and the next
-		// submission can safely retry the whole flow.
 		if _, err = resultCollection.InsertOne(ctx, resultDoc); err != nil {
 			return nil, errors.New("failed to store debate result: " + err.Error())
 		}
@@ -525,34 +397,195 @@ func teamContainsMember(members []models.TeamMember, email string) bool {
 	return false
 }
 
-// saveTeammateTranscripts stores the shared side transcript for every team member
-// other than the representative user, who is saved by the caller.
-func saveTeammateTranscripts(
+func finalizeJudgedDebate(
+	ctx context.Context,
+	roomID string,
+	teamDebate *models.TeamDebate,
+	forSubmission, againstSubmission models.DebateTranscript,
+	debateTopic, result string,
+) (map[string]interface{}, error) {
+	userCollection := db.MongoDatabase.Collection("users")
+	savedTranscriptsCollection := db.MongoDatabase.Collection("saved_debate_transcripts")
+
+	var forUser, againstUser models.User
+	errFor := findUserByIdentifier(ctx, userCollection, forSubmission.Email, &forUser)
+	errAgainst := findUserByIdentifier(ctx, userCollection, againstSubmission.Email, &againstUser)
+	if errFor != nil || errAgainst != nil {
+		return nil, nil
+	}
+
+	topic := debateTopic
+	judgeResponse := make(map[string]interface{})
+	if err := json.Unmarshal([]byte(result), &judgeResponse); err == nil {
+		if value, ok := judgeResponse["topic"].(string); ok {
+			if value = strings.TrimSpace(value); value != "" {
+				topic = value
+			}
+		}
+	}
+	if topic == "" {
+		topic = resolveDebateTopic(ctx, roomID, forSubmission, againstSubmission)
+	}
+
+	if teamDebate == nil {
+		var existingTranscript models.SavedDebateTranscript
+		err := savedTranscriptsCollection.FindOne(ctx, bson.M{
+			"topic": topic,
+			"$or": []bson.M{
+				{"userId": forUser.ID, "opponent": againstUser.Email},
+				{"userId": againstUser.ID, "opponent": forUser.Email},
+			},
+			"createdAt": bson.M{"$gte": time.Now().Add(-5 * time.Minute)},
+		}).Decode(&existingTranscript)
+		if err == nil {
+			return nil, nil
+		}
+		if err != mongo.ErrNoDocuments {
+			return nil, fmt.Errorf("failed to check for previously saved debate transcript: %w", err)
+		}
+	}
+
+	var judgment struct {
+		Verdict struct {
+			Winner string `json:"winner"`
+		} `json:"verdict"`
+	}
+	if err := json.Unmarshal([]byte(result), &judgment); err != nil {
+		return nil, fmt.Errorf("failed to read validated judgment winner: %w", err)
+	}
+
+	resultFor, resultAgainst := "draw", "draw"
+	switch judgment.Verdict.Winner {
+	case "For":
+		resultFor, resultAgainst = "win", "loss"
+	case "Against":
+		resultFor, resultAgainst = "loss", "win"
+	}
+
+	forUsers := []models.User{forUser}
+	againstUsers := []models.User{againstUser}
+	gamificationDebateType := "user_vs_user"
+	if teamDebate != nil {
+		var err error
+		gamificationDebateType = "team_debate"
+		forUsers, err = loadSideUsers(ctx, userCollection, teamDebate, "for", forUser)
+		if err != nil {
+			return nil, err
+		}
+		againstUsers, err = loadSideUsers(ctx, userCollection, teamDebate, "against", againstUser)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if err := saveSideTranscripts(forUsers, againstUser.Email, topic, resultFor, forSubmission.Transcripts); err != nil {
+		return nil, fmt.Errorf("failed to save For-side debate transcript: %w", err)
+	}
+	if err := saveSideTranscripts(againstUsers, forUser.Email, topic, resultAgainst, againstSubmission.Transcripts); err != nil {
+		return nil, fmt.Errorf("failed to save Against-side debate transcript: %w", err)
+	}
+
+	outcomeFor := 0.5
+	switch strings.ToLower(resultFor) {
+	case "win":
+		outcomeFor = 1.0
+	case "loss":
+		outcomeFor = 0.0
+	}
+
+	forRecords, againstRecords, ratingErr := UpdateTeamRatings(ctx, forUsers, againstUsers, outcomeFor, time.Now())
+	if ratingErr != nil {
+		return nil, fmt.Errorf("failed to update debate ratings: %w", ratingErr)
+	}
+
+	records := make([]interface{}, 0, len(forRecords)+len(againstRecords))
+	for _, rec := range forRecords {
+		rec.Topic = topic
+		rec.Result = resultFor
+		records = append(records, rec)
+	}
+	for _, rec := range againstRecords {
+		rec.Topic = topic
+		rec.Result = resultAgainst
+		records = append(records, rec)
+	}
+	if _, insertErr := db.MongoDatabase.Collection("debates").InsertMany(ctx, records); insertErr != nil {
+		return nil, fmt.Errorf("failed to save debate rating history: %w", insertErr)
+	}
+
+	if teamDebate != nil {
+		if err := SyncTeamAverageElo(ctx, teamDebate.Team1ID, teamDebate.Team2ID); err != nil {
+			return nil, fmt.Errorf("failed to sync team average Elo: %w", err)
+		}
+	}
+
+	for _, side := range []struct {
+		users  []models.User
+		result string
+	}{
+		{users: forUsers, result: resultFor},
+		{users: againstUsers, result: resultAgainst},
+	} {
+		for _, user := range side.users {
+			if err := UpdateDebateGamification(ctx, user.ID, side.result, gamificationDebateType, topic); err != nil {
+				return nil, fmt.Errorf("failed to update gamification for %s: %w", user.Email, err)
+			}
+		}
+	}
+
+	return map[string]interface{}{
+		"for":     summarizeSideRating(forRecords),
+		"against": summarizeSideRating(againstRecords),
+	}, nil
+}
+
+func loadSideUsers(
 	ctx context.Context,
 	userCollection *mongo.Collection,
 	teamDebate *models.TeamDebate,
 	role string,
-	representativeEmail string,
+	representative models.User,
+) ([]models.User, error) {
+	memberEmails, err := teamDebateSubmitters(teamDebate, role)
+	if err != nil {
+		return nil, err
+	}
+
+	users := make([]models.User, 0, len(memberEmails))
+	seen := make(map[primitive.ObjectID]struct{}, len(memberEmails))
+	if !representative.ID.IsZero() {
+		users = append(users, representative)
+		seen[representative.ID] = struct{}{}
+	}
+
+	for _, memberEmail := range memberEmails {
+		if strings.EqualFold(strings.TrimSpace(memberEmail), strings.TrimSpace(representative.Email)) {
+			continue
+		}
+		var member models.User
+		if err := findUserByIdentifier(ctx, userCollection, memberEmail, &member); err != nil {
+			return nil, fmt.Errorf("failed to load %s-side team member %s: %w", role, memberEmail, err)
+		}
+		if _, exists := seen[member.ID]; exists {
+			continue
+		}
+		seen[member.ID] = struct{}{}
+		users = append(users, member)
+	}
+	return users, nil
+}
+
+func saveSideTranscripts(
+	users []models.User,
 	opponentEmail string,
 	topic string,
 	result string,
 	transcripts map[string]string,
 ) error {
-	memberEmails, err := teamDebateSubmitters(teamDebate, role)
-	if err != nil {
-		return err
-	}
-	for _, memberEmail := range memberEmails {
-		if strings.EqualFold(memberEmail, representativeEmail) {
-			continue
-		}
-		var member models.User
-		if err := findUserByIdentifier(ctx, userCollection, memberEmail, &member); err != nil {
-			return fmt.Errorf("failed to load %s-side team member %s: %w", role, memberEmail, err)
-		}
+	for _, user := range users {
 		if err := SaveDebateTranscript(
-			member.ID,
-			member.Email,
+			user.ID,
+			user.Email,
 			"user_vs_user",
 			topic,
 			opponentEmail,
@@ -560,10 +593,26 @@ func saveTeammateTranscripts(
 			[]models.Message{},
 			transcripts,
 		); err != nil {
-			return fmt.Errorf("failed to save %s-side transcript for %s: %w", role, memberEmail, err)
+			return err
 		}
 	}
 	return nil
+}
+
+func summarizeSideRating(records []*models.Debate) map[string]float64 {
+	if len(records) == 0 {
+		return map[string]float64{"rating": 0, "change": 0}
+	}
+	var sumPost, sumChange float64
+	for _, rec := range records {
+		sumPost += rec.PostRating
+		sumChange += rec.RatingChange
+	}
+	count := float64(len(records))
+	return map[string]float64{
+		"rating": sumPost / count,
+		"change": sumChange / count,
+	}
 }
 
 var roleAllowedPhases = map[string]map[string]bool{
@@ -739,6 +788,18 @@ func findUserByIdentifier(ctx context.Context, collection *mongo.Collection, ide
 	err := collection.FindOne(ctx, bson.M{"email": identifier}).Decode(user)
 	if err == nil {
 		return nil
+	}
+
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		ciFilter := bson.M{
+			"email": primitive.Regex{
+				Pattern: "^" + regexp.QuoteMeta(strings.TrimSpace(identifier)) + "$",
+				Options: "i",
+			},
+		}
+		if ciErr := collection.FindOne(ctx, ciFilter).Decode(user); ciErr == nil {
+			return nil
+		}
 	}
 
 	objectID, objErr := primitive.ObjectIDFromHex(identifier)

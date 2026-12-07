@@ -249,7 +249,7 @@ func UpdateScore(c *gin.Context) {
 	}
 
 	// Check for automatic badge awards
-	checkAndAwardBadges(ctx, currentUserID, updatedUser)
+	services.CheckAndAwardAutomaticBadges(ctx, currentUserID, updatedUser, req.Metadata)
 
 	// Broadcast score update via WebSocket
 	websocket.BroadcastGamificationEvent(models.GamificationEvent{
@@ -322,54 +322,6 @@ func cleanupOldRateLimits() {
 	cutoff := time.Now().Add(-rateLimitWindow * 2)
 	rateLimitCollection := db.MongoDatabase.Collection("rate_limits")
 	rateLimitCollection.DeleteMany(ctx, bson.M{"windowStart": bson.M{"$lt": cutoff}})
-}
-
-// checkAndAwardBadges checks if user qualifies for automatic badges
-func checkAndAwardBadges(ctx context.Context, userID primitive.ObjectID, user models.User) {
-	userCollection := db.MongoDatabase.Collection("users")
-	hasBadge := make(map[string]bool)
-	for _, badge := range user.Badges {
-		hasBadge[badge] = true
-	}
-
-	// Check for Novice badge (first debate completed)
-	if user.Score >= 10 && !hasBadge["Novice"] {
-		update := bson.M{"$push": bson.M{"badges": "Novice"}}
-		userCollection.UpdateOne(ctx, bson.M{"_id": userID}, update)
-
-		websocket.BroadcastGamificationEvent(models.GamificationEvent{
-			Type:      "badge_awarded",
-			UserID:    userID.Hex(),
-			BadgeName: "Novice",
-			Timestamp: time.Now(),
-		})
-	}
-
-	// Check for Streak5 badge (5 day streak)
-	if user.CurrentStreak >= 5 && !hasBadge["Streak5"] {
-		update := bson.M{"$push": bson.M{"badges": "Streak5"}}
-		userCollection.UpdateOne(ctx, bson.M{"_id": userID}, update)
-
-		websocket.BroadcastGamificationEvent(models.GamificationEvent{
-			Type:      "badge_awarded",
-			UserID:    userID.Hex(),
-			BadgeName: "Streak5",
-			Timestamp: time.Now(),
-		})
-	}
-
-	// Check for FactMaster badge (high score threshold, example: 500 points)
-	if user.Score >= 500 && !hasBadge["FactMaster"] {
-		update := bson.M{"$push": bson.M{"badges": "FactMaster"}}
-		userCollection.UpdateOne(ctx, bson.M{"_id": userID}, update)
-
-		websocket.BroadcastGamificationEvent(models.GamificationEvent{
-			Type:      "badge_awarded",
-			UserID:    userID.Hex(),
-			BadgeName: "FactMaster",
-			Timestamp: time.Now(),
-		})
-	}
 }
 
 // GetLeaderboard returns the top users based on their scores
