@@ -15,7 +15,7 @@ function renderMatchmaking() {
     <MemoryRouter initialEntries={['/']}>
       <Routes>
         <Route path='/' element={<Matchmaking />} />
-        <Route path='/login' element={<p>login page</p>} />
+        <Route path='/auth' element={<p>auth page</p>} />
         <Route path='/debate-room/:id' element={<p>debate room page</p>} />
       </Routes>
     </MemoryRouter>
@@ -42,17 +42,17 @@ describe('Matchmaking', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('redirects to login without a token', () => {
+  it('redirects to the auth page without a token', () => {
     localStorage.removeItem('token');
     renderMatchmaking();
-    expect(screen.getByText('login page')).toBeInTheDocument();
+    expect(screen.getByText('auth page')).toBeInTheDocument();
     expect(FakeWebSocket.instances).toHaveLength(0);
   });
 
-  it('redirects to login without a user', () => {
+  it('redirects to the auth page without a user', () => {
     userState.value = { user: null, isLoading: false };
     renderMatchmaking();
-    expect(screen.getByText('login page')).toBeInTheDocument();
+    expect(screen.getByText('auth page')).toBeInTheDocument();
   });
 
   it('connects with the token and enables matchmaking once open', () => {
