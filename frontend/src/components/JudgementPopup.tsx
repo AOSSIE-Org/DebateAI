@@ -205,6 +205,20 @@ const formatChange = (value: number) =>
   `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
 const formatRating = (value: number) => value.toFixed(2);
 
+// The judge output comes from a model, so only trust winner if it is a string.
+const rawWinner = judgment?.verdict?.winner;
+const winnerText = typeof rawWinner === 'string' ? rawWinner.trim() : '';
+const normalizedWinner = winnerText.toLowerCase();
+// The online/team judge reports a tie as verdict.winner === "Draw".
+const isDraw = normalizedWinner === 'draw';
+// Only a recognized winner (User/You/Bot or For/Against) can get a victory card.
+const isPlayer2Winner =
+  normalizedWinner.includes('bot') || normalizedWinner.includes('against');
+const isPlayer1Winner = isUserBotFormat
+  ? normalizedWinner === 'user' || normalizedWinner === 'you'
+  : normalizedWinner === 'for';
+const canShareVictory = !isDraw && (isPlayer1Winner || isPlayer2Winner);
+
 const player1RatingSummary =
   !isUserBotFormat && ratingSummary ? ratingSummary.for : null;
 const player2RatingSummary =
@@ -708,7 +722,9 @@ const player2RatingSummary =
         <div className='mt-10 bg-gradient-to-r from-orange-500 to-orange-600 p-6 rounded-lg shadow-md text-white text-center'>
           <h3 className='text-2xl font-bold'>Verdict</h3>
           <p className='mt-4 text-3xl font-bold'>
-            {judgment?.verdict?.winner || 'Debate Completed'} Wins!
+            {isDraw
+              ? "It's a Draw!"
+              : `${winnerText || 'Debate Completed'} Wins!`}
           </p>
           {judgment?.verdict?.congratulations && (
             <p className='mt-3 text-lg'>{judgment.verdict.congratulations}</p>
@@ -754,12 +770,14 @@ const player2RatingSummary =
 
         {/* Buttons */}
         <div className='text-center mt-8 flex flex-wrap justify-center gap-3'>
-          <Button
-            onClick={() => setShowShareModal(true)}
-            className='bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white px-6 py-3 rounded-full text-lg font-semibold transition-all duration-200 transform hover:scale-105 shadow-md'
-          >
-            🏆 Share Victory Card
-          </Button>
+          {canShareVictory && (
+            <Button
+              onClick={() => setShowShareModal(true)}
+              className='bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white px-6 py-3 rounded-full text-lg font-semibold transition-all duration-200 transform hover:scale-105 shadow-md'
+            >
+              🏆 Share Victory Card
+            </Button>
+          )}
           <Button
             onClick={handleGoHome}
             className='bg-orange-500 hover:bg-orange-600 text-white px-6 py-3 rounded-full text-lg font-semibold transition-all duration-200 transform hover:scale-105 mr-4'
@@ -775,9 +793,8 @@ const player2RatingSummary =
         </div>
 
         {/* Share Victory Card Modal */}
-        {showShareModal && (() => {
-          const winnerStr = judgment?.verdict?.winner || '';
-          const isWinnerBot = winnerStr.toLowerCase().includes('bot') || winnerStr.toLowerCase().includes('against');
+        {showShareModal && canShareVictory && (() => {
+          const isWinnerBot = isPlayer2Winner;
           const totalScores = (judgment as any)?.total || {};
           const cardData: DebateVictoryCardData = {
             topic: topic || localStorage.getItem('debateTopic') || 'Competitive Debate',

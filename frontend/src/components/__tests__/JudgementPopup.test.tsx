@@ -81,6 +81,53 @@ describe('JudgmentPopup', () => {
     expect(screen.getByText('For Wins!')).toBeInTheDocument();
   });
 
+  it('shows a draw instead of "Draw Wins!" and hides the victory card button', () => {
+    // Shape the backend sends for a tie (normalizeJudgeResult: winner "Draw").
+    renderPopup({
+      judgment: {
+        ...forAgainstJudgment,
+        total: { for: 30, against: 30 },
+        verdict: { ...verdict, winner: 'Draw' },
+      },
+      localRole: 'for',
+      localDisplayName: 'Rounak',
+      opponentDisplayName: 'Asha',
+    });
+    expect(screen.getByText("It's a Draw!")).toBeInTheDocument();
+    expect(screen.queryByText('Draw Wins!')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Share Victory Card/ })).toBeNull();
+  });
+
+  it('does not crash or offer a victory card when the winner is not a string', () => {
+    renderPopup({
+      judgment: { ...forAgainstJudgment, verdict: { ...verdict, winner: 42 as unknown as string } },
+    });
+    expect(screen.getByText('Debate Completed Wins!')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Share Victory Card/ })).toBeNull();
+  });
+
+  it('does not offer a victory card for an unrecognized winner', () => {
+    renderPopup({ judgment: { ...forAgainstJudgment, verdict: { ...verdict, winner: 'Nobody' } } });
+    expect(screen.queryByRole('button', { name: /Share Victory Card/ })).toBeNull();
+  });
+
+  it('offers the victory card for valid user-vs-bot verdicts', async () => {
+    renderPopup({ botName: 'Socrates' });
+    await userEvent.click(screen.getByRole('button', { name: /Share Victory Card/ }));
+    expect(screen.getByText('Share Debate Victory Card')).toBeInTheDocument();
+  });
+
+  it('still offers the victory card when there is a winner', () => {
+    renderPopup({ judgment: forAgainstJudgment });
+    expect(screen.getByText('For Wins!')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Share Victory Card/ })).toBeInTheDocument();
+  });
+
+  it('offers the victory card when Against wins', () => {
+    renderPopup({ judgment: { ...forAgainstJudgment, verdict: { ...verdict, winner: 'Against' } } });
+    expect(screen.getByRole('button', { name: /Share Victory Card/ })).toBeInTheDocument();
+  });
+
   it('shows rating changes with signs for online debates', () => {
     renderPopup({
       judgment: forAgainstJudgment,
