@@ -205,9 +205,12 @@ const formatChange = (value: number) =>
   `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
 const formatRating = (value: number) => value.toFixed(2);
 
+// The judge output comes from a model, so only trust winner if it is a string.
+const rawWinner = judgment?.verdict?.winner;
+const winnerText = typeof rawWinner === 'string' ? rawWinner.trim() : '';
+const normalizedWinner = winnerText.toLowerCase();
 // The online/team judge reports a tie as verdict.winner === "Draw".
-const isDraw =
-  (judgment?.verdict?.winner || '').trim().toLowerCase() === 'draw';
+const isDraw = normalizedWinner === 'draw';
 
 const player1RatingSummary =
   !isUserBotFormat && ratingSummary ? ratingSummary.for : null;
@@ -714,7 +717,7 @@ const player2RatingSummary =
           <p className='mt-4 text-3xl font-bold'>
             {isDraw
               ? "It's a Draw!"
-              : `${judgment?.verdict?.winner || 'Debate Completed'} Wins!`}
+              : `${winnerText || 'Debate Completed'} Wins!`}
           </p>
           {judgment?.verdict?.congratulations && (
             <p className='mt-3 text-lg'>{judgment.verdict.congratulations}</p>
@@ -784,8 +787,7 @@ const player2RatingSummary =
 
         {/* Share Victory Card Modal */}
         {showShareModal && !isDraw && (() => {
-          const winnerStr = judgment?.verdict?.winner || '';
-          const isWinnerBot = winnerStr.toLowerCase().includes('bot') || winnerStr.toLowerCase().includes('against');
+          const isWinnerBot = normalizedWinner.includes('bot') || normalizedWinner.includes('against');
           const totalScores = (judgment as any)?.total || {};
           const cardData: DebateVictoryCardData = {
             topic: topic || localStorage.getItem('debateTopic') || 'Competitive Debate',
