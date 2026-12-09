@@ -98,11 +98,21 @@ describe('JudgmentPopup', () => {
     expect(screen.queryByRole('button', { name: /Share Victory Card/ })).toBeNull();
   });
 
-  it('does not crash when the judge returns a non-string winner', async () => {
+  it('does not crash or offer a victory card when the winner is not a string', () => {
     renderPopup({
       judgment: { ...forAgainstJudgment, verdict: { ...verdict, winner: 42 as unknown as string } },
     });
     expect(screen.getByText('Debate Completed Wins!')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Share Victory Card/ })).toBeNull();
+  });
+
+  it('does not offer a victory card for an unrecognized winner', () => {
+    renderPopup({ judgment: { ...forAgainstJudgment, verdict: { ...verdict, winner: 'Nobody' } } });
+    expect(screen.queryByRole('button', { name: /Share Victory Card/ })).toBeNull();
+  });
+
+  it('offers the victory card for valid user-vs-bot verdicts', async () => {
+    renderPopup({ botName: 'Socrates' });
     await userEvent.click(screen.getByRole('button', { name: /Share Victory Card/ }));
     expect(screen.getByText('Share Debate Victory Card')).toBeInTheDocument();
   });
@@ -110,6 +120,11 @@ describe('JudgmentPopup', () => {
   it('still offers the victory card when there is a winner', () => {
     renderPopup({ judgment: forAgainstJudgment });
     expect(screen.getByText('For Wins!')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Share Victory Card/ })).toBeInTheDocument();
+  });
+
+  it('offers the victory card when Against wins', () => {
+    renderPopup({ judgment: { ...forAgainstJudgment, verdict: { ...verdict, winner: 'Against' } } });
     expect(screen.getByRole('button', { name: /Share Victory Card/ })).toBeInTheDocument();
   });
 

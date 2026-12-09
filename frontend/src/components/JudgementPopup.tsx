@@ -211,6 +211,13 @@ const winnerText = typeof rawWinner === 'string' ? rawWinner.trim() : '';
 const normalizedWinner = winnerText.toLowerCase();
 // The online/team judge reports a tie as verdict.winner === "Draw".
 const isDraw = normalizedWinner === 'draw';
+// Only a recognized winner (User/You/Bot or For/Against) can get a victory card.
+const isPlayer2Winner =
+  normalizedWinner.includes('bot') || normalizedWinner.includes('against');
+const isPlayer1Winner = isUserBotFormat
+  ? normalizedWinner === 'user' || normalizedWinner === 'you'
+  : normalizedWinner === 'for';
+const canShareVictory = !isDraw && (isPlayer1Winner || isPlayer2Winner);
 
 const player1RatingSummary =
   !isUserBotFormat && ratingSummary ? ratingSummary.for : null;
@@ -763,7 +770,7 @@ const player2RatingSummary =
 
         {/* Buttons */}
         <div className='text-center mt-8 flex flex-wrap justify-center gap-3'>
-          {!isDraw && (
+          {canShareVictory && (
             <Button
               onClick={() => setShowShareModal(true)}
               className='bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white px-6 py-3 rounded-full text-lg font-semibold transition-all duration-200 transform hover:scale-105 shadow-md'
@@ -786,8 +793,8 @@ const player2RatingSummary =
         </div>
 
         {/* Share Victory Card Modal */}
-        {showShareModal && !isDraw && (() => {
-          const isWinnerBot = normalizedWinner.includes('bot') || normalizedWinner.includes('against');
+        {showShareModal && canShareVictory && (() => {
+          const isWinnerBot = isPlayer2Winner;
           const totalScores = (judgment as any)?.total || {};
           const cardData: DebateVictoryCardData = {
             topic: topic || localStorage.getItem('debateTopic') || 'Competitive Debate',
