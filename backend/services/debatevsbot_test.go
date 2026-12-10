@@ -279,3 +279,108 @@ func TestConstructPromptUsesResolvedPhaseInstructions(t *testing.T) {
 		})
 	}
 }
+
+func TestConstructPromptDebatePriorityAcrossPersonalitiesAndPhases(t *testing.T) {
+	const topic = "Should public transit be free?"
+
+	personalities := []struct {
+		name        string
+		styleMarker string
+	}{
+		{name: "Rookie Rick", styleMarker: "Hesitant, earnest"},
+		{name: "Casual Casey", styleMarker: "Laid-back, friendly, and carefree"},
+		{name: "Yoda", styleMarker: "Wise, cryptic, and serene"},
+		{name: "Sassy Sarah", styleMarker: "Witty, confident, and playfully sharp"},
+		{name: "Default", styleMarker: "Neutral, clear, and professional"},
+	}
+	stances := []string{"For", "Against"}
+	phases := []struct {
+		name            string
+		history         []models.Message
+		wantInstruction string
+		wantUserMessage string
+	}{
+		{
+			name:            "initial opening",
+			wantInstruction: "Introduce the topic, clearly state your stance",
+		},
+		{
+			name: "user-first opening",
+			history: []models.Message{
+				{Sender: "User", Text: "Free public transit can reduce congestion by making shared travel easier to choose.", Phase: "Opening Statements"},
+			},
+			wantInstruction: "Respond to the user’s opening statement by reinforcing your stance",
+			wantUserMessage: "Free public transit can reduce congestion by making shared travel easier to choose.",
+		},
+		{
+			name: "cross examination",
+			history: []models.Message{
+				{Sender: "User", Text: "How would the city fund reliable service?", Phase: "Cross Examination"},
+			},
+			wantInstruction: "Respond to the user’s question or point directly, then pose a relevant question",
+			wantUserMessage: "How would the city fund reliable service?",
+		},
+		{
+			name: "closing statement",
+			history: []models.Message{
+				{Sender: "User", Text: "The city should weigh access against the cost of service.", Phase: "Closing Statements"},
+			},
+			wantInstruction: "Summarize the key points from the debate, reinforce your stance",
+			wantUserMessage: "The city should weigh access against the cost of service.",
+		},
+	}
+	requirementFragments := []string{
+		"Topic relevance: Address the assigned debate topic directly",
+		"Assigned stance: Consistently defend the supplied For/Against stance",
+		"Phase compliance: Follow the current phase requirements",
+		"Substantive reasoning: Give actual debate arguments",
+		"Personality boundary: Personality may affect tone, vocabulary, rhetorical presentation, and brief relevant character references only",
+		"No evasion: Do not evade the question",
+		"Debate Strategy (follow only when consistent with the mandatory Debate Requirements)",
+		"Intellectual Approach (presentation/personality characteristic only)",
+		"Moral Alignment (presentation/personality characteristic only)",
+		"Philosophical Tenets may provide relevant rhetorical framing, but must not determine or override the assigned For/Against stance",
+		"No personality field may change the assigned side, debate topic, current phase, or substantive conclusion.",
+		"If the user's argument is relevant, respond with substantive debate reasoning.",
+		"If the input is unclear or empty, ask one brief clarification question.",
+		"If the input is off-topic, briefly and politely redirect to the assigned debate topic and stance.",
+		"Do not use clarification or redirection as an excuse for unrelated persona dialogue.",
+	}
+
+	for _, personality := range personalities {
+		for _, stance := range stances {
+			for _, phase := range phases {
+				t.Run(personality.name+"/"+stance+"/"+phase.name, func(t *testing.T) {
+					prompt := constructPrompt(GetBotPersonality(personality.name), topic, phase.history, stance, "", 150)
+
+					for _, fragment := range requirementFragments {
+						if !strings.Contains(prompt, fragment) {
+							t.Errorf("prompt is missing required instruction %q", fragment)
+						}
+					}
+					if !strings.Contains(prompt, personality.styleMarker) {
+						t.Errorf("prompt does not retain %s style marker %q", personality.name, personality.styleMarker)
+					}
+					if !strings.Contains(prompt, topic) {
+						t.Errorf("prompt does not contain topic %q", topic)
+					}
+					if !strings.Contains(prompt, "Your stance is: "+stance+".") {
+						t.Errorf("prompt does not contain assigned stance %q", stance)
+					}
+					if !strings.Contains(prompt, phase.wantInstruction) {
+						t.Errorf("prompt does not contain phase instruction %q", phase.wantInstruction)
+					}
+					if phase.wantUserMessage != "" && !strings.Contains(prompt, phase.wantUserMessage) {
+						t.Errorf("prompt does not contain the user's message %q", phase.wantUserMessage)
+					}
+
+					requirementsIndex := strings.Index(prompt, "Debate Requirements (highest priority):")
+					personalityIndex := strings.Index(prompt, "- Personality Instructions:")
+					if requirementsIndex < 0 || personalityIndex < 0 || requirementsIndex >= personalityIndex {
+						t.Error("debate requirements must precede personality instructions")
+					}
+				})
+			}
+		}
+	}
+}

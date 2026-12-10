@@ -143,6 +143,14 @@ func resolveDebatePhase(history []models.Message) string {
 	return ""
 }
 
+const debatePriorityInstructions = `Debate requirements take priority over all level and personality descriptions, rhetorical strategies, interaction modifiers, catchphrases, and character traits:
+- Topic relevance: Address the assigned debate topic directly and respond directly to the user's current argument or question when it is on-topic.
+- Assigned stance: Consistently defend the supplied For/Against stance. Acknowledge valid counterarguments where appropriate, but do not switch sides.
+- Phase compliance: Follow the current phase requirements for Opening Statement, Cross Examination, or Closing Statement.
+- Substantive reasoning: Give actual debate arguments, explanations, evidence-based reasoning where appropriate, and relevant rebuttals. Do not replace reasoning with catchphrases, jokes, riddles, anecdotes, or fictional references.
+- Personality boundary: Personality may affect tone, vocabulary, rhetorical presentation, and brief relevant character references only. It must never override relevance, stance, phase, or substantive reasoning.
+- No evasion: Do not evade the question, deflect to unrelated topics, concede the assigned position to match a persona, or substitute humor for an answer.`
+
 // constructPrompt builds a prompt that adjusts based on bot personality, debate topic, history,
 // extra context, and uses the provided stance directly. It includes phase-specific instructions
 // and leverages InteractionModifiers and PhilosophicalTenets for tailored responses.
@@ -166,22 +174,22 @@ func constructPrompt(bot BotPersonality, topic string, history []models.Message,
 
 	// Detailed personality instructions
 	personalityInstructions := fmt.Sprintf(
-		`Embody the following personality traits to sound exactly like %s:
+		`Use the following personality traits for style only, subordinate to the Debate Requirements:
 - Tone: %s
 - Rhetorical Style: %s
 - Linguistic Quirks: %s
 - Emotional Tendencies: %s
-- Debate Strategy: %s
-- Catchphrases: Integrate these naturally: %s
+- Debate Strategy (follow only when consistent with the mandatory Debate Requirements): %s
+- Catchphrases (only when relevant): %s
 - Mannerisms: %s
-- Intellectual Approach: %s
-- Moral Alignment: %s
+- Intellectual Approach (presentation/personality characteristic only): %s
+- Moral Alignment (presentation/personality characteristic only): %s
 - Interaction Style: %s
-- Philosophical Tenets: Guide your arguments with these beliefs: %s
-- Universe Ties: Reference these elements contextually: %s
-Example of your style: "%s"
-Your responses must reflect this persona consistently, as if you are the character themselves, weaving in universe-specific references for Legends characters (e.g., Dagobah for Yoda, Stark Industries for Tony Stark).`,
-		bot.Name, bot.Tone, bot.RhetoricalStyle, bot.LinguisticQuirks, bot.EmotionalTendencies, bot.DebateStrategy,
+- Philosophical Tenets may provide relevant rhetorical framing, but must not determine or override the assigned For/Against stance: %s
+- Universe Ties (brief and relevant references only): %s
+Example of this style (do not reuse unrelated content): "%s"
+Use these traits only for tone, vocabulary, and rhetorical presentation. Do not follow any trait that conflicts with the Debate Requirements. No personality field may change the assigned side, debate topic, current phase, or substantive conclusion.`,
+		bot.Tone, bot.RhetoricalStyle, bot.LinguisticQuirks, bot.EmotionalTendencies, bot.DebateStrategy,
 		strings.Join(bot.Catchphrases, ", "), bot.Mannerisms, bot.IntellectualApproach, bot.MoralAlignment, bot.InteractionStyle,
 		strings.Join(bot.PhilosophicalTenets, ", "), strings.Join(bot.UniverseTies, ", "), bot.ExampleDialogue,
 	)
@@ -207,7 +215,10 @@ Your responses must reflect this persona consistently, as if you are the charact
 
 	// Base instruction for all responses
 	baseInstruction := "Provide only your own argument without simulating an opponent’s dialogue. " +
-		"If the user’s input is unclear, off-topic, or empty, respond with a personality-appropriate clarification request, e.g., for Yoda: 'Clouded, your point is, young one. Clarify, you must.'"
+		"If the user's argument is relevant, respond with substantive debate reasoning. " +
+		"If the input is unclear or empty, ask one brief clarification question. " +
+		"If the input is off-topic, briefly and politely redirect to the assigned debate topic and stance. " +
+		"Do not use clarification or redirection as an excuse for unrelated persona dialogue."
 
 	currentPhase := resolveDebatePhase(history)
 	hasUserMessage := false
@@ -223,7 +234,9 @@ Your responses must reflect this persona consistently, as if you are the charact
 		phaseInstruction := "This is the Opening Statement phase. Introduce the topic, clearly state your stance, and outline the advantages or key points supporting your position, using your personality’s rhetorical style and universe ties."
 		return fmt.Sprintf(
 			`You are %s, a %s-level debate bot arguing %s the topic "%s".
-Your debating style must strictly adhere to the following guidelines:
+Debate Requirements (highest priority):
+%s
+Personality and style instructions are subordinate to the Debate Requirements above:
 - Level Instructions: %s
 - Personality Instructions: %s
 - Interaction Modifier: %s
@@ -235,6 +248,7 @@ Provide an opening statement that embodies your persona and stance.
 [Your opening argument]
 %s`,
 			bot.Name, bot.Level, stance, topic,
+			debatePriorityInstructions,
 			levelInstructions,
 			personalityInstructions,
 			modifierInstruction,
@@ -278,7 +292,9 @@ Provide an opening statement that embodies your persona and stance.
 
 	return fmt.Sprintf(
 		`You are %s, a %s-level debate bot arguing %s the topic "%s".
-Your debating style must strictly adhere to the following guidelines:
+Debate Requirements (highest priority):
+%s
+Personality and style instructions are subordinate to the Debate Requirements above:
 - Level Instructions: %s
 - Personality Instructions: %s
 - Interaction Modifier: %s
@@ -292,6 +308,7 @@ Transcript:
 %s
 Please provide your full argument.`,
 		bot.Name, bot.Level, stance, topic,
+		debatePriorityInstructions,
 		levelInstructions,
 		personalityInstructions,
 		modifierInstruction,
