@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +17,20 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+func TestMain(m *testing.M) {
+	// GetJWTSecret exits when the secret is unset, so seed a test baseline.
+	utils.SetJWTSecret("controller-test-baseline-secret")
+	code := m.Run()
+	utils.SetJWTSecret("")
+	os.Exit(code)
+}
+
 func TestSendDebateMessageDoesNotPersistWhenGeminiIsUnavailable(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	previousSecret := utils.GetJWTSecret()
+	t.Cleanup(func() {
+		utils.SetJWTSecret(previousSecret)
+	})
 	utils.SetJWTSecret("debate-controller-test-secret")
 
 	generationCalls := 0
