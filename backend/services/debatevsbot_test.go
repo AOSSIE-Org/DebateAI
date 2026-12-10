@@ -280,6 +280,47 @@ func TestConstructPromptUsesResolvedPhaseInstructions(t *testing.T) {
 	}
 }
 
+func TestConstructPromptCrossExaminationTurnInstructions(t *testing.T) {
+	bot := GetBotPersonality("Moderate Mike")
+	history := []models.Message{
+		{Sender: "User", Text: "How would the city fund reliable service?", Phase: "Cross Examination"},
+	}
+
+	tests := []struct {
+		name                string
+		extraContext        string
+		wantInstruction     string
+		unwantedInstruction string
+	}{
+		{
+			name:                "answer turn responds without asking another question",
+			extraContext:        "Answer this question: How would the city fund reliable service?",
+			wantInstruction:     "Answer the supplied question directly and do not append another question",
+			unwantedInstruction: "then pose a relevant question to advance the debate",
+		},
+		{
+			name:            "question turn advances debate with a question",
+			extraContext:    "Ask a clear and concise question challenging your opponent.",
+			wantInstruction: "then pose a relevant question to advance the debate",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			prompt := constructPrompt(bot, "Should AI governance be used?", history, "For", test.extraContext, 150)
+			if !strings.Contains(prompt, test.wantInstruction) {
+				t.Fatalf("prompt does not contain expected instruction %q", test.wantInstruction)
+			}
+			if !strings.Contains(prompt, "Additional context: "+test.extraContext) {
+				t.Fatalf("prompt does not contain the supplied extra context %q", test.extraContext)
+			}
+			if test.unwantedInstruction != "" && strings.Contains(prompt, test.unwantedInstruction) {
+				t.Fatalf("prompt contains unwanted instruction %q", test.unwantedInstruction)
+			}
+		})
+	}
+}
+
 func TestConstructPromptDebatePriorityAcrossPersonalitiesAndPhases(t *testing.T) {
 	const topic = "Should public transit be free?"
 

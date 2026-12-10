@@ -278,7 +278,11 @@ Provide an opening statement that embodies your persona and stance.
 	case "Opening Statement":
 		phaseInstruction = "This is the Opening Statement phase. Respond to the user’s opening statement by reinforcing your stance and highlighting key points, using your personality’s rhetorical style."
 	case "Cross Examination":
-		phaseInstruction = "This is the Cross Examination phase. Respond to the user’s question or point directly, then pose a relevant question to advance the debate, reflecting your persona’s strategy and catchphrases."
+		if strings.HasPrefix(strings.TrimSpace(extraContext), "Answer this question:") {
+			phaseInstruction = "This is the Cross Examination phase. Answer the supplied question directly and do not append another question, reflecting your persona’s strategy and catchphrases."
+		} else {
+			phaseInstruction = "This is the Cross Examination phase. Respond to the user’s question or point directly, then pose a relevant question to advance the debate, reflecting your persona’s strategy and catchphrases."
+		}
 	case "Closing Statement":
 		phaseInstruction = "This is the Closing Statement phase. Summarize the key points from the debate, reinforce your stance with a personality-driven flourish, and conclude persuasively, tying back to your philosophical tenets."
 	default:
