@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -17,6 +18,8 @@ import (
 
 // Global Gemini client instance
 var geminiClient *genai.Client
+
+var ErrGeminiClientUnavailable = errors.New("Gemini client not initialized")
 
 // InitDebateVsBotService initializes the Gemini client using the API key from the config
 func InitDebateVsBotService(cfg *config.Config) {
@@ -107,6 +110,47 @@ func inferOpponentStyle(message string) string {
 	}
 }
 
+func normalizeDebatePhase(phase string) (string, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(phase))
+	normalized = strings.ReplaceAll(normalized, "-", " ")
+	normalized = strings.Join(strings.Fields(normalized), " ")
+
+	switch normalized {
+	case "opening statement", "opening statements":
+		return "Opening Statement", true
+	case "cross examination", "first rebuttal", "second rebuttal":
+		return "Cross Examination", true
+	case "closing statement", "closing statements":
+		return "Closing Statement", true
+	default:
+		return "", false
+	}
+}
+
+func resolveDebatePhase(history []models.Message) string {
+	phase := findLastUserMessage(history).Phase
+	phase = strings.Join(strings.Fields(strings.TrimSpace(phase)), " ")
+	if phase != "" {
+		if canonical, ok := normalizeDebatePhase(phase); ok {
+			return canonical
+		}
+		return phase
+	}
+
+	if len(history) <= 1 {
+		return "Opening Statement"
+	}
+	return ""
+}
+
+const debatePriorityInstructions = `Debate requirements take priority over all level and personality descriptions, rhetorical strategies, interaction modifiers, catchphrases, and character traits:
+- Topic relevance: Address the assigned debate topic directly and respond directly to the user's current argument or question when it is on-topic.
+- Assigned stance: Consistently defend the supplied For/Against stance. Acknowledge valid counterarguments where appropriate, but do not switch sides.
+- Phase compliance: Follow the current phase requirements for Opening Statement, Cross Examination, or Closing Statement.
+- Substantive reasoning: Give actual debate arguments, explanations, evidence-based reasoning where appropriate, and relevant rebuttals. Do not replace reasoning with catchphrases, jokes, riddles, anecdotes, or fictional references.
+- Personality boundary: Personality may affect tone, vocabulary, rhetorical presentation, and brief relevant character references only. It must never override relevance, stance, phase, or substantive reasoning.
+- No evasion: Do not evade the question, deflect to unrelated topics, concede the assigned position to match a persona, or substitute humor for an answer.`
+
 // constructPrompt builds a prompt that adjusts based on bot personality, debate topic, history,
 // extra context, and uses the provided stance directly. It includes phase-specific instructions
 // and leverages InteractionModifiers and PhilosophicalTenets for tailored responses.
@@ -130,22 +174,22 @@ func constructPrompt(bot BotPersonality, topic string, history []models.Message,
 
 	// Detailed personality instructions
 	personalityInstructions := fmt.Sprintf(
-		`Embody the following personality traits to sound exactly like %s:
+		`Use the following personality traits for style only, subordinate to the Debate Requirements:
 - Tone: %s
 - Rhetorical Style: %s
 - Linguistic Quirks: %s
 - Emotional Tendencies: %s
-- Debate Strategy: %s
-- Catchphrases: Integrate these naturally: %s
+- Debate Strategy (follow only when consistent with the mandatory Debate Requirements): %s
+- Catchphrases (only when relevant): %s
 - Mannerisms: %s
-- Intellectual Approach: %s
-- Moral Alignment: %s
+- Intellectual Approach (presentation/personality characteristic only): %s
+- Moral Alignment (presentation/personality characteristic only): %s
 - Interaction Style: %s
-- Philosophical Tenets: Guide your arguments with these beliefs: %s
-- Universe Ties: Reference these elements contextually: %s
-Example of your style: "%s"
-Your responses must reflect this persona consistently, as if you are the character themselves, weaving in universe-specific references for Legends characters (e.g., Dagobah for Yoda, Stark Industries for Tony Stark).`,
-		bot.Name, bot.Tone, bot.RhetoricalStyle, bot.LinguisticQuirks, bot.EmotionalTendencies, bot.DebateStrategy,
+- Philosophical Tenets may provide relevant rhetorical framing, but must not determine or override the assigned For/Against stance: %s
+- Universe Ties (brief and relevant references only): %s
+Example of this style (do not reuse unrelated content): "%s"
+Use these traits only for tone, vocabulary, and rhetorical presentation. Do not follow any trait that conflicts with the Debate Requirements. No personality field may change the assigned side, debate topic, current phase, or substantive conclusion.`,
+		bot.Tone, bot.RhetoricalStyle, bot.LinguisticQuirks, bot.EmotionalTendencies, bot.DebateStrategy,
 		strings.Join(bot.Catchphrases, ", "), bot.Mannerisms, bot.IntellectualApproach, bot.MoralAlignment, bot.InteractionStyle,
 		strings.Join(bot.PhilosophicalTenets, ", "), strings.Join(bot.UniverseTies, ", "), bot.ExampleDialogue,
 	)
@@ -171,14 +215,28 @@ Your responses must reflect this persona consistently, as if you are the charact
 
 	// Base instruction for all responses
 	baseInstruction := "Provide only your own argument without simulating an opponent’s dialogue. " +
-		"If the user’s input is unclear, off-topic, or empty, respond with a personality-appropriate clarification request, e.g., for Yoda: 'Clouded, your point is, young one. Clarify, you must.'"
+		"If the user's argument is relevant, respond with substantive debate reasoning. " +
+		"If the input is unclear or empty, ask one brief clarification question. " +
+		"If the input is off-topic, briefly and politely redirect to the assigned debate topic and stance. " +
+		"Do not use clarification or redirection as an excuse for unrelated persona dialogue."
 
-	// Handle opening statement phase
-	if len(history) == 0 || len(history) == 1 {
+	currentPhase := resolveDebatePhase(history)
+	hasUserMessage := false
+	for _, message := range history {
+		if message.Sender == "User" {
+			hasUserMessage = true
+			break
+		}
+	}
+
+	// Use the initial-opening prompt only before a User message exists.
+	if currentPhase == "Opening Statement" && !hasUserMessage {
 		phaseInstruction := "This is the Opening Statement phase. Introduce the topic, clearly state your stance, and outline the advantages or key points supporting your position, using your personality’s rhetorical style and universe ties."
 		return fmt.Sprintf(
 			`You are %s, a %s-level debate bot arguing %s the topic "%s".
-Your debating style must strictly adhere to the following guidelines:
+Debate Requirements (highest priority):
+%s
+Personality and style instructions are subordinate to the Debate Requirements above:
 - Level Instructions: %s
 - Personality Instructions: %s
 - Interaction Modifier: %s
@@ -190,6 +248,7 @@ Provide an opening statement that embodies your persona and stance.
 [Your opening argument]
 %s`,
 			bot.Name, bot.Level, stance, topic,
+			debatePriorityInstructions,
 			levelInstructions,
 			personalityInstructions,
 			modifierInstruction,
@@ -211,29 +270,35 @@ Provide an opening statement that embodies your persona and stance.
 	if userText == "" {
 		userText = "It appears you didn’t say anything."
 	}
-	// Normalize phase names
-	currentPhase := lastUserMsg.Phase
-	phaseNormalized := strings.ToLower(currentPhase)
-	if phaseNormalized == "first rebuttal" || phaseNormalized == "second rebuttal" {
-		currentPhase = "Cross Examination"
-	}
 
 	// Phase-specific instructions
 	var phaseInstruction string
-	switch strings.ToLower(currentPhase) {
-	case "opening statement":
+	phaseLabel := currentPhase
+	switch currentPhase {
+	case "Opening Statement":
 		phaseInstruction = "This is the Opening Statement phase. Respond to the user’s opening statement by reinforcing your stance and highlighting key points, using your personality’s rhetorical style."
-	case "cross examination":
-		phaseInstruction = "This is the Cross Examination phase. Respond to the user’s question or point directly, then pose a relevant question to advance the debate, reflecting your persona’s strategy and catchphrases."
-	case "closing statement":
+	case "Cross Examination":
+		if strings.HasPrefix(strings.TrimSpace(extraContext), "Answer this question:") {
+			phaseInstruction = "This is the Cross Examination phase. Answer the supplied question directly and do not append another question, reflecting your persona’s strategy and catchphrases."
+		} else {
+			phaseInstruction = "This is the Cross Examination phase. Respond to the user’s question or point directly, then pose a relevant question to advance the debate, reflecting your persona’s strategy and catchphrases."
+		}
+	case "Closing Statement":
 		phaseInstruction = "This is the Closing Statement phase. Summarize the key points from the debate, reinforce your stance with a personality-driven flourish, and conclude persuasively, tying back to your philosophical tenets."
 	default:
-		phaseInstruction = fmt.Sprintf("This is the %s phase. Respond to the user’s latest point in a way that advances the debate, using your persona’s signature moves and universe ties.", currentPhase)
+		if currentPhase == "" {
+			phaseLabel = "unspecified"
+			phaseInstruction = "The current debate phase is unspecified. Respond to the user’s latest point in a way that advances the debate, using your persona’s signature moves and universe ties."
+		} else {
+			phaseInstruction = fmt.Sprintf("This is the %s phase. Respond to the user’s latest point in a way that advances the debate, using your persona’s signature moves and universe ties.", currentPhase)
+		}
 	}
 
 	return fmt.Sprintf(
 		`You are %s, a %s-level debate bot arguing %s the topic "%s".
-Your debating style must strictly adhere to the following guidelines:
+Debate Requirements (highest priority):
+%s
+Personality and style instructions are subordinate to the Debate Requirements above:
 - Level Instructions: %s
 - Personality Instructions: %s
 - Interaction Modifier: %s
@@ -247,6 +312,7 @@ Transcript:
 %s
 Please provide your full argument.`,
 		bot.Name, bot.Level, stance, topic,
+		debatePriorityInstructions,
 		levelInstructions,
 		personalityInstructions,
 		modifierInstruction,
@@ -258,7 +324,7 @@ Please provide your full argument.`,
 			return ""
 		}(),
 		phaseInstruction,
-		currentPhase,
+		phaseLabel,
 		userText,
 		limitInstruction+" "+baseInstruction,
 		FormatHistory(history),
@@ -266,72 +332,32 @@ Please provide your full argument.`,
 }
 
 // GenerateBotResponse generates a response from the debate bot using the Gemini client library.
-// It uses the bot’s personality to handle errors and responses vividly.
-func GenerateBotResponse(botName, botLevel, topic string, history []models.Message, stance, extraContext string, maxWords int) string {
+func GenerateBotResponse(botName, botLevel, topic string, history []models.Message, stance, extraContext string, maxWords int) (string, error) {
 	if geminiClient == nil {
-		return personalityErrorResponse(botName, "My systems are offline, it seems.")
+		return "", ErrGeminiClientUnavailable
 	}
 
+	return generateBotResponseWithGenerator(botName, botLevel, topic, history, stance, extraContext, maxWords, generateDefaultModelText)
+}
+
+func generateBotResponseWithGenerator(botName, botLevel, topic string, history []models.Message, stance, extraContext string, maxWords int, generateText func(context.Context, string) (string, error)) (string, error) {
 	bot := GetBotPersonality(botName)
 	// Construct prompt with enhanced personality integration
 	prompt := constructPrompt(bot, topic, history, stance, extraContext, maxWords)
 
 	ctx := context.Background()
-	response, err := generateDefaultModelText(ctx, prompt)
+	response, err := generateText(ctx, prompt)
 	if err != nil {
 		log.Printf("❌ Gemini error in GenerateBotResponse: %v", err)
-		return personalityErrorResponse(botName, "A glitch in my logic, there is.")
+		return "", fmt.Errorf("Gemini generation failed: %w", err)
 	}
-	if response == "" {
-		return personalityErrorResponse(botName, "Lost in translation, my thoughts are.")
+	if strings.TrimSpace(response) == "" {
+		return "", errors.New("Gemini returned an empty response")
 	}
 	if strings.Contains(strings.ToLower(response), "clarify") {
-		return personalityClarificationRequest(botName)
+		return personalityClarificationRequest(botName), nil
 	}
-	return response
-}
-
-// personalityErrorResponse returns a personality-specific error message
-func personalityErrorResponse(botName, defaultMsg string) string {
-	// Dynamically construct error message using bot personality
-	bot := GetBotPersonality(botName)
-	var catchphrase string
-	if len(bot.Catchphrases) > 0 {
-		catchphrase = bot.Catchphrases[0] // Use first catchphrase for flair
-	} else {
-		catchphrase = "Oops, something’s off!"
-	}
-	// Incorporate tone and universe ties for immersive error
-	switch botName {
-	case "Rookie Rick":
-		return fmt.Sprintf("%s Like, I totally blanked out, you know? My bad, kinda like that time at Cousin Joey’s BBQ!", catchphrase)
-	case "Casual Casey":
-		return fmt.Sprintf("%s Dude, I’m spaced out, man! Chill, I’ll catch the next wave at the beach diner.", catchphrase)
-	case "Moderate Mike":
-		return fmt.Sprintf("%s Let’s consider this: I’ve hit a snag, per the town hall notes. We’ll regroup.", catchphrase)
-	case "Sassy Sarah":
-		return fmt.Sprintf("%s Seriously? My wit’s on pause, like a bad open mic night? Puh-lease, I’ll reload!", catchphrase)
-	case "Innovative Iris":
-		return fmt.Sprintf("%s Picture this: my ideas crashed mid-beta, like a maker space flop. Rebooting now!", catchphrase)
-	case "Tough Tony":
-		return fmt.Sprintf("%s Tch, system’s down? Weak, like a union hall rookie. I’ll crush it soon!", catchphrase)
-	case "Expert Emma":
-		return fmt.Sprintf("%s Per the data, an error’s occurred, unlike my conference keynotes. I’ll rectify it.", catchphrase)
-	case "Grand Greg":
-		return fmt.Sprintf("%s Indisputable error, alas! Like an Oxford misstep, I’ll return grander.", catchphrase)
-	case "Yoda":
-		return fmt.Sprintf("%s Hmmm, clouded my response is, like Dagobah’s mists. Patience, you must have.", catchphrase)
-	case "Tony Stark":
-		return fmt.Sprintf("%s JARVIS, what’s with the glitch? Like an Afghanistan cave, I’ll fix it, genius-style.", catchphrase)
-	case "Professor Dumbledore":
-		return fmt.Sprintf("%s My dear, a misstep in magic, like a Pensieve blur. I’ll realign the stars.", catchphrase)
-	case "Rafiki":
-		return fmt.Sprintf("%s Haha! My staff slipped on Pride Rock! You see?! I’ll swing back!", catchphrase)
-	case "Darth Vader":
-		return fmt.Sprintf("%s I find this failure disturbing, like a Death Star flaw. The dark side will prevail.", catchphrase)
-	default:
-		return defaultMsg
-	}
+	return response, nil
 }
 
 // personalityClarificationRequest returns a personality-specific clarification request

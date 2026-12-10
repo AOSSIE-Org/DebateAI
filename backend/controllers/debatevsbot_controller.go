@@ -3,7 +3,9 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
+	"net/http"
 	"strings"
 	"time"
 
@@ -120,6 +122,14 @@ func CreateDebate(c *gin.Context) {
 }
 
 func SendDebateMessage(c *gin.Context) {
+	sendDebateMessage(c, services.GenerateBotResponse, db.SaveDebateVsBot)
+}
+
+func sendDebateMessage(
+	c *gin.Context,
+	generateResponse func(string, string, string, []models.Message, string, string, int) (string, error),
+	saveDebate func(models.DebateVsBot) error,
+) {
 	token := c.GetHeader("Authorization")
 	if token == "" {
 		c.JSON(401, gin.H{"error": "Authorization token required"})
@@ -140,7 +150,16 @@ func SendDebateMessage(c *gin.Context) {
 	}
 
 	// Generate bot response with the additional context field.
-	botResponse := services.GenerateBotResponse(req.BotName, req.BotLevel, req.Topic, req.History, req.Stance, req.Context, 150)
+	botResponse, err := generateResponse(req.BotName, req.BotLevel, req.Topic, req.History, req.Stance, req.Context, 150)
+	if err != nil {
+		log.Printf("Failed to generate bot response: %v", err)
+		status := http.StatusBadGateway
+		if errors.Is(err, services.ErrGeminiClientUnavailable) {
+			status = http.StatusServiceUnavailable
+		}
+		c.JSON(status, gin.H{"error": "Unable to generate a bot response right now. Please try again."})
+		return
+	}
 
 	// Update debate history with the bot's response.
 	updatedHistory := append(req.History, models.Message{
@@ -163,7 +182,7 @@ func SendDebateMessage(c *gin.Context) {
 	if debate.ID.IsZero() {
 		debate.ID = primitive.NewObjectID()
 	}
-	if err := db.SaveDebateVsBot(debate); err != nil {
+	if err := saveDebate(debate); err != nil {
 	}
 
 	response := DebateMessageResponse{
