@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"arguehub/models"
@@ -68,5 +69,213 @@ func TestGenerateBotResponseSuccess(t *testing.T) {
 	}
 	if response != generatedArgument {
 		t.Fatalf("response = %q, want generated argument %q", response, generatedArgument)
+	}
+}
+
+func TestNormalizeDebatePhase(t *testing.T) {
+	tests := []struct {
+		name      string
+		phase     string
+		wantPhase string
+		wantOK    bool
+	}{
+		{name: "plural opening", phase: "Opening Statements", wantPhase: "Opening Statement", wantOK: true},
+		{name: "singular opening", phase: "Opening Statement", wantPhase: "Opening Statement", wantOK: true},
+		{name: "hyphenated cross examination", phase: "Cross-Examination", wantPhase: "Cross Examination", wantOK: true},
+		{name: "unhyphenated cross examination", phase: "Cross Examination", wantPhase: "Cross Examination", wantOK: true},
+		{name: "first rebuttal alias", phase: "First Rebuttal", wantPhase: "Cross Examination", wantOK: true},
+		{name: "second rebuttal alias", phase: "Second Rebuttal", wantPhase: "Cross Examination", wantOK: true},
+		{name: "plural closing", phase: "Closing Statements", wantPhase: "Closing Statement", wantOK: true},
+		{name: "singular closing", phase: "Closing Statement", wantPhase: "Closing Statement", wantOK: true},
+		{name: "case and whitespace variations", phase: "  cRoSs- \t Examination \n", wantPhase: "Cross Examination", wantOK: true},
+		{name: "unknown phase", phase: "Practice Round", wantOK: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gotPhase, gotOK := normalizeDebatePhase(test.phase)
+			if gotPhase != test.wantPhase || gotOK != test.wantOK {
+				t.Fatalf("normalizeDebatePhase(%q) = (%q, %t), want (%q, %t)", test.phase, gotPhase, gotOK, test.wantPhase, test.wantOK)
+			}
+		})
+	}
+}
+
+func TestResolveDebatePhase(t *testing.T) {
+	tests := []struct {
+		name    string
+		history []models.Message
+		want    string
+	}{
+		{name: "initial empty history", want: "Opening Statement"},
+		{
+			name: "one message explicit later phase",
+			history: []models.Message{
+				{Sender: "User", Text: "Closing argument", Phase: "Closing Statements"},
+			},
+			want: "Closing Statement",
+		},
+		{
+			name: "latest user phase takes precedence",
+			history: []models.Message{
+				{Sender: "User", Text: "Opening argument", Phase: "Opening Statements"},
+				{Sender: "Bot", Text: "Bot opening", Phase: "Opening Statements"},
+				{Sender: "User", Text: "Closing argument", Phase: "Closing Statements"},
+			},
+			want: "Closing Statement",
+		},
+		{
+			name: "unknown phase is retained for generic handling",
+			history: []models.Message{
+				{Sender: "User", Text: "Point", Phase: "Practice Round"},
+			},
+			want: "Practice Round",
+		},
+		{
+			name: "initial history without phase",
+			history: []models.Message{
+				{Sender: "User", Text: "Opening point"},
+			},
+			want: "Opening Statement",
+		},
+		{
+			name: "multi-message history without phase",
+			history: []models.Message{
+				{Sender: "User", Text: "First point"},
+				{Sender: "Bot", Text: "Reply"},
+			},
+			want: "",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := resolveDebatePhase(test.history); got != test.want {
+				t.Fatalf("resolveDebatePhase() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestConstructPromptUsesResolvedPhaseInstructions(t *testing.T) {
+	bot := GetBotPersonality("Moderate Mike")
+	multipleMessages := func(phase string) []models.Message {
+		return []models.Message{
+			{Sender: "User", Text: "Earlier point", Phase: "Opening Statements"},
+			{Sender: "Bot", Text: "Earlier response", Phase: "Opening Statements"},
+			{Sender: "User", Text: "Current point", Phase: phase},
+		}
+	}
+
+	tests := []struct {
+		name             string
+		history          []models.Message
+		wantInstruction  string
+		wantPhaseLabel   string
+		wantUserArgument string
+	}{
+		{
+			name:            "initial empty history uses opening",
+			history:         nil,
+			wantInstruction: "Introduce the topic, clearly state your stance",
+		},
+		{
+			name: "one-message opening responds to user argument",
+			history: []models.Message{
+				{Sender: "User", Text: "Public transit reduces traffic and household transport costs.", Phase: "Opening Statements"},
+			},
+			wantInstruction:  "Respond to the user’s opening statement by reinforcing your stance",
+			wantPhaseLabel:   "Opening Statement",
+			wantUserArgument: "Public transit reduces traffic and household transport costs.",
+		},
+		{
+			name: "one-message explicit closing is not overridden",
+			history: []models.Message{
+				{Sender: "User", Text: "Closing argument", Phase: "Closing Statements"},
+			},
+			wantInstruction: "Summarize the key points from the debate, reinforce your stance",
+			wantPhaseLabel:  "Closing Statement",
+		},
+		{
+			name:            "opening with plural label",
+			history:         multipleMessages("Opening Statements"),
+			wantInstruction: "Respond to the user’s opening statement by reinforcing your stance",
+			wantPhaseLabel:  "Opening Statement",
+		},
+		{
+			name:            "opening with singular label",
+			history:         multipleMessages("Opening Statement"),
+			wantInstruction: "Respond to the user’s opening statement by reinforcing your stance",
+			wantPhaseLabel:  "Opening Statement",
+		},
+		{
+			name:            "cross examination with frontend label",
+			history:         multipleMessages("Cross-Examination"),
+			wantInstruction: "Respond to the user’s question or point directly, then pose a relevant question",
+			wantPhaseLabel:  "Cross Examination",
+		},
+		{
+			name:            "cross examination with canonical label",
+			history:         multipleMessages("Cross Examination"),
+			wantInstruction: "Respond to the user’s question or point directly, then pose a relevant question",
+			wantPhaseLabel:  "Cross Examination",
+		},
+		{
+			name:            "first rebuttal alias",
+			history:         multipleMessages("First Rebuttal"),
+			wantInstruction: "Respond to the user’s question or point directly, then pose a relevant question",
+			wantPhaseLabel:  "Cross Examination",
+		},
+		{
+			name:            "second rebuttal alias",
+			history:         multipleMessages("Second Rebuttal"),
+			wantInstruction: "Respond to the user’s question or point directly, then pose a relevant question",
+			wantPhaseLabel:  "Cross Examination",
+		},
+		{
+			name:            "closing with plural label",
+			history:         multipleMessages("Closing Statements"),
+			wantInstruction: "Summarize the key points from the debate, reinforce your stance",
+			wantPhaseLabel:  "Closing Statement",
+		},
+		{
+			name:            "closing with singular label",
+			history:         multipleMessages("Closing Statement"),
+			wantInstruction: "Summarize the key points from the debate, reinforce your stance",
+			wantPhaseLabel:  "Closing Statement",
+		},
+		{
+			name:            "case and whitespace variations",
+			history:         multipleMessages("  cRoSs- \t Examination  "),
+			wantInstruction: "Respond to the user’s question or point directly, then pose a relevant question",
+			wantPhaseLabel:  "Cross Examination",
+		},
+		{
+			name:            "unknown phase uses generic instruction",
+			history:         multipleMessages("Practice Round"),
+			wantInstruction: "This is the Practice Round phase. Respond to the user’s latest point",
+			wantPhaseLabel:  "Practice Round",
+		},
+		{
+			name:            "missing phase in later history uses generic instruction",
+			history:         multipleMessages(""),
+			wantInstruction: "The current debate phase is unspecified.",
+			wantPhaseLabel:  "unspecified",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			prompt := constructPrompt(bot, "Should AI governance be used?", test.history, "For", "", 150)
+			if !strings.Contains(prompt, test.wantInstruction) {
+				t.Fatalf("prompt does not contain expected phase instruction %q", test.wantInstruction)
+			}
+			if test.wantUserArgument != "" && !strings.Contains(prompt, test.wantUserArgument) {
+				t.Fatalf("prompt does not contain the user argument %q", test.wantUserArgument)
+			}
+			if test.wantPhaseLabel != "" && !strings.Contains(prompt, "in the "+test.wantPhaseLabel+" phase") {
+				t.Fatalf("prompt does not label the phase as %q", test.wantPhaseLabel)
+			}
+		})
 	}
 }

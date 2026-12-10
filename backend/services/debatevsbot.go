@@ -110,6 +110,39 @@ func inferOpponentStyle(message string) string {
 	}
 }
 
+func normalizeDebatePhase(phase string) (string, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(phase))
+	normalized = strings.ReplaceAll(normalized, "-", " ")
+	normalized = strings.Join(strings.Fields(normalized), " ")
+
+	switch normalized {
+	case "opening statement", "opening statements":
+		return "Opening Statement", true
+	case "cross examination", "first rebuttal", "second rebuttal":
+		return "Cross Examination", true
+	case "closing statement", "closing statements":
+		return "Closing Statement", true
+	default:
+		return "", false
+	}
+}
+
+func resolveDebatePhase(history []models.Message) string {
+	phase := findLastUserMessage(history).Phase
+	phase = strings.Join(strings.Fields(strings.TrimSpace(phase)), " ")
+	if phase != "" {
+		if canonical, ok := normalizeDebatePhase(phase); ok {
+			return canonical
+		}
+		return phase
+	}
+
+	if len(history) <= 1 {
+		return "Opening Statement"
+	}
+	return ""
+}
+
 // constructPrompt builds a prompt that adjusts based on bot personality, debate topic, history,
 // extra context, and uses the provided stance directly. It includes phase-specific instructions
 // and leverages InteractionModifiers and PhilosophicalTenets for tailored responses.
@@ -176,8 +209,17 @@ Your responses must reflect this persona consistently, as if you are the charact
 	baseInstruction := "Provide only your own argument without simulating an opponent’s dialogue. " +
 		"If the user’s input is unclear, off-topic, or empty, respond with a personality-appropriate clarification request, e.g., for Yoda: 'Clouded, your point is, young one. Clarify, you must.'"
 
-	// Handle opening statement phase
-	if len(history) == 0 || len(history) == 1 {
+	currentPhase := resolveDebatePhase(history)
+	hasUserMessage := false
+	for _, message := range history {
+		if message.Sender == "User" {
+			hasUserMessage = true
+			break
+		}
+	}
+
+	// Use the initial-opening prompt only before a User message exists.
+	if currentPhase == "Opening Statement" && !hasUserMessage {
 		phaseInstruction := "This is the Opening Statement phase. Introduce the topic, clearly state your stance, and outline the advantages or key points supporting your position, using your personality’s rhetorical style and universe ties."
 		return fmt.Sprintf(
 			`You are %s, a %s-level debate bot arguing %s the topic "%s".
@@ -214,24 +256,24 @@ Provide an opening statement that embodies your persona and stance.
 	if userText == "" {
 		userText = "It appears you didn’t say anything."
 	}
-	// Normalize phase names
-	currentPhase := lastUserMsg.Phase
-	phaseNormalized := strings.ToLower(currentPhase)
-	if phaseNormalized == "first rebuttal" || phaseNormalized == "second rebuttal" {
-		currentPhase = "Cross Examination"
-	}
 
 	// Phase-specific instructions
 	var phaseInstruction string
-	switch strings.ToLower(currentPhase) {
-	case "opening statement":
+	phaseLabel := currentPhase
+	switch currentPhase {
+	case "Opening Statement":
 		phaseInstruction = "This is the Opening Statement phase. Respond to the user’s opening statement by reinforcing your stance and highlighting key points, using your personality’s rhetorical style."
-	case "cross examination":
+	case "Cross Examination":
 		phaseInstruction = "This is the Cross Examination phase. Respond to the user’s question or point directly, then pose a relevant question to advance the debate, reflecting your persona’s strategy and catchphrases."
-	case "closing statement":
+	case "Closing Statement":
 		phaseInstruction = "This is the Closing Statement phase. Summarize the key points from the debate, reinforce your stance with a personality-driven flourish, and conclude persuasively, tying back to your philosophical tenets."
 	default:
-		phaseInstruction = fmt.Sprintf("This is the %s phase. Respond to the user’s latest point in a way that advances the debate, using your persona’s signature moves and universe ties.", currentPhase)
+		if currentPhase == "" {
+			phaseLabel = "unspecified"
+			phaseInstruction = "The current debate phase is unspecified. Respond to the user’s latest point in a way that advances the debate, using your persona’s signature moves and universe ties."
+		} else {
+			phaseInstruction = fmt.Sprintf("This is the %s phase. Respond to the user’s latest point in a way that advances the debate, using your persona’s signature moves and universe ties.", currentPhase)
+		}
 	}
 
 	return fmt.Sprintf(
@@ -261,7 +303,7 @@ Please provide your full argument.`,
 			return ""
 		}(),
 		phaseInstruction,
-		currentPhase,
+		phaseLabel,
 		userText,
 		limitInstruction+" "+baseInstruction,
 		FormatHistory(history),
