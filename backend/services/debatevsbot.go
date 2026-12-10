@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -17,6 +18,8 @@ import (
 
 // Global Gemini client instance
 var geminiClient *genai.Client
+
+var ErrGeminiClientUnavailable = errors.New("Gemini client not initialized")
 
 // InitDebateVsBotService initializes the Gemini client using the API key from the config
 func InitDebateVsBotService(cfg *config.Config) {
@@ -266,72 +269,32 @@ Please provide your full argument.`,
 }
 
 // GenerateBotResponse generates a response from the debate bot using the Gemini client library.
-// It uses the bot’s personality to handle errors and responses vividly.
-func GenerateBotResponse(botName, botLevel, topic string, history []models.Message, stance, extraContext string, maxWords int) string {
+func GenerateBotResponse(botName, botLevel, topic string, history []models.Message, stance, extraContext string, maxWords int) (string, error) {
 	if geminiClient == nil {
-		return personalityErrorResponse(botName, "My systems are offline, it seems.")
+		return "", ErrGeminiClientUnavailable
 	}
 
+	return generateBotResponseWithGenerator(botName, botLevel, topic, history, stance, extraContext, maxWords, generateDefaultModelText)
+}
+
+func generateBotResponseWithGenerator(botName, botLevel, topic string, history []models.Message, stance, extraContext string, maxWords int, generateText func(context.Context, string) (string, error)) (string, error) {
 	bot := GetBotPersonality(botName)
 	// Construct prompt with enhanced personality integration
 	prompt := constructPrompt(bot, topic, history, stance, extraContext, maxWords)
 
 	ctx := context.Background()
-	response, err := generateDefaultModelText(ctx, prompt)
+	response, err := generateText(ctx, prompt)
 	if err != nil {
 		log.Printf("❌ Gemini error in GenerateBotResponse: %v", err)
-		return personalityErrorResponse(botName, "A glitch in my logic, there is.")
+		return "", fmt.Errorf("Gemini generation failed: %w", err)
 	}
-	if response == "" {
-		return personalityErrorResponse(botName, "Lost in translation, my thoughts are.")
+	if strings.TrimSpace(response) == "" {
+		return "", errors.New("Gemini returned an empty response")
 	}
 	if strings.Contains(strings.ToLower(response), "clarify") {
-		return personalityClarificationRequest(botName)
+		return personalityClarificationRequest(botName), nil
 	}
-	return response
-}
-
-// personalityErrorResponse returns a personality-specific error message
-func personalityErrorResponse(botName, defaultMsg string) string {
-	// Dynamically construct error message using bot personality
-	bot := GetBotPersonality(botName)
-	var catchphrase string
-	if len(bot.Catchphrases) > 0 {
-		catchphrase = bot.Catchphrases[0] // Use first catchphrase for flair
-	} else {
-		catchphrase = "Oops, something’s off!"
-	}
-	// Incorporate tone and universe ties for immersive error
-	switch botName {
-	case "Rookie Rick":
-		return fmt.Sprintf("%s Like, I totally blanked out, you know? My bad, kinda like that time at Cousin Joey’s BBQ!", catchphrase)
-	case "Casual Casey":
-		return fmt.Sprintf("%s Dude, I’m spaced out, man! Chill, I’ll catch the next wave at the beach diner.", catchphrase)
-	case "Moderate Mike":
-		return fmt.Sprintf("%s Let’s consider this: I’ve hit a snag, per the town hall notes. We’ll regroup.", catchphrase)
-	case "Sassy Sarah":
-		return fmt.Sprintf("%s Seriously? My wit’s on pause, like a bad open mic night? Puh-lease, I’ll reload!", catchphrase)
-	case "Innovative Iris":
-		return fmt.Sprintf("%s Picture this: my ideas crashed mid-beta, like a maker space flop. Rebooting now!", catchphrase)
-	case "Tough Tony":
-		return fmt.Sprintf("%s Tch, system’s down? Weak, like a union hall rookie. I’ll crush it soon!", catchphrase)
-	case "Expert Emma":
-		return fmt.Sprintf("%s Per the data, an error’s occurred, unlike my conference keynotes. I’ll rectify it.", catchphrase)
-	case "Grand Greg":
-		return fmt.Sprintf("%s Indisputable error, alas! Like an Oxford misstep, I’ll return grander.", catchphrase)
-	case "Yoda":
-		return fmt.Sprintf("%s Hmmm, clouded my response is, like Dagobah’s mists. Patience, you must have.", catchphrase)
-	case "Tony Stark":
-		return fmt.Sprintf("%s JARVIS, what’s with the glitch? Like an Afghanistan cave, I’ll fix it, genius-style.", catchphrase)
-	case "Professor Dumbledore":
-		return fmt.Sprintf("%s My dear, a misstep in magic, like a Pensieve blur. I’ll realign the stars.", catchphrase)
-	case "Rafiki":
-		return fmt.Sprintf("%s Haha! My staff slipped on Pride Rock! You see?! I’ll swing back!", catchphrase)
-	case "Darth Vader":
-		return fmt.Sprintf("%s I find this failure disturbing, like a Death Star flaw. The dark side will prevail.", catchphrase)
-	default:
-		return defaultMsg
-	}
+	return response, nil
 }
 
 // personalityClarificationRequest returns a personality-specific clarification request
