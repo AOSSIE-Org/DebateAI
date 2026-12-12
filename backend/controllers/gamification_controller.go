@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"arguehub/db"
+	"arguehub/middlewares"
 	"arguehub/models"
 	"arguehub/services"
 	"arguehub/websocket"
@@ -15,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
@@ -27,6 +31,7 @@ type AwardBadgeRequest struct {
 
 // UpdateScoreRequest represents the request to update a user's score
 type UpdateScoreRequest struct {
+	UserID   string                 `json:"userId,omitempty"`
 	Points   int                    `json:"points" binding:"required"`
 	Action   string                 `json:"action" binding:"required"` // "debate_complete", "win", "streak", etc.
 	Metadata map[string]interface{} `json:"metadata,omitempty"`
@@ -46,42 +51,48 @@ var validActions = map[string]bool{
 const rateLimitWindow = 1 * time.Minute
 const maxRequestsPerWindow = 10
 
-// AwardBadge awards a badge to a user after validation
+var rateLimitIndexState = struct {
+	mu      sync.Mutex
+	ensured map[*mongo.Database]bool
+}{ensured: make(map[*mongo.Database]bool)}
+
+func isAdminSession(c *gin.Context) bool {
+	if c.GetBool("isAdmin") {
+		return true
+	}
+	role := strings.TrimSpace(c.GetString("adminRole"))
+	return strings.EqualFold(role, "admin")
+}
+
+// AwardBadge awards a badge to a user (admin-only).
 func AwardBadge(c *gin.Context) {
+	if !isAdminSession(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only administrators can award badges"})
+		return
+	}
+
 	var req AwardBadgeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body", "details": err.Error()})
 		return
 	}
 
-	// Get current user ID from context (set by auth middleware)
-	userID, exists := c.Get("userID")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
-		return
-	}
-
-	currentUserID := userID.(primitive.ObjectID)
 	var targetUserID primitive.ObjectID
-
-	// If userId is provided in request, validate it's the same user (or admin)
-	if req.UserID != "" {
+	if strings.TrimSpace(req.UserID) != "" {
 		var err error
-		targetUserID, err = primitive.ObjectIDFromHex(req.UserID)
+		targetUserID, err = primitive.ObjectIDFromHex(strings.TrimSpace(req.UserID))
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid user ID"})
 			return
 		}
-		// Users can only award badges to themselves unless they're admin
-		if targetUserID != currentUserID {
-			isAdmin, _ := c.Get("isAdmin")
-			if isAdmin != true {
-				c.JSON(http.StatusForbidden, gin.H{"error": "Cannot award badges to other users"})
-				return
-			}
+	} else if userID, exists := c.Get("userID"); exists {
+		if uid, ok := userID.(primitive.ObjectID); ok {
+			targetUserID = uid
 		}
-	} else {
-		targetUserID = currentUserID
+	}
+	if targetUserID.IsZero() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Target userId is required"})
+		return
 	}
 
 	// Validate badge name
@@ -101,7 +112,7 @@ func AwardBadge(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Check if user already has this badge
+	// Check if user exists
 	userCollection := db.MongoDatabase.Collection("users")
 	var user models.User
 	err := userCollection.FindOne(ctx, bson.M{"_id": targetUserID}).Decode(&user)
@@ -110,24 +121,24 @@ func AwardBadge(c *gin.Context) {
 		return
 	}
 
-	// Check if badge already exists
-	for _, badge := range user.Badges {
-		if badge == req.BadgeName {
-			c.JSON(http.StatusConflict, gin.H{"error": "User already has this badge"})
-			return
-		}
-	}
-
-	// Add badge to user
+	// Add badge atomically to prevent duplicate badge entries under concurrency
 	update := bson.M{
-		"$push": bson.M{"badges": req.BadgeName},
-		"$set":  bson.M{"updatedAt": time.Now()},
+		"$addToSet": bson.M{"badges": req.BadgeName},
+		"$set":      bson.M{"updatedAt": time.Now()},
 	}
 
-	_, err = userCollection.UpdateOne(ctx, bson.M{"_id": targetUserID}, update)
+	res, err := userCollection.UpdateOne(
+		ctx,
+		bson.M{"_id": targetUserID, "badges": bson.M{"$ne": req.BadgeName}},
+		update,
+	)
 	if err != nil {
 		log.Printf("Error awarding badge: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to award badge"})
+		return
+	}
+	if res.MatchedCount == 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "User already has this badge"})
 		return
 	}
 
@@ -144,6 +155,12 @@ func AwardBadge(c *gin.Context) {
 	if err != nil {
 		log.Printf("Error saving badge record: %v", err)
 		// Don't fail the request, badge was already awarded
+	}
+
+	if _, hasAdmin := c.Get("adminID"); hasAdmin {
+		_ = middlewares.LogAdminAction(c, "award_badge", "user", targetUserID, map[string]interface{}{
+			"badgeName": req.BadgeName,
+		})
 	}
 
 	// Create notification for the badge
@@ -172,8 +189,14 @@ func AwardBadge(c *gin.Context) {
 	})
 }
 
-// UpdateScore updates a user's score when they complete valid actions
+// UpdateScore updates a user's score (admin-only; regular users earn points
+// strictly through server-verified debate/coach completion).
 func UpdateScore(c *gin.Context) {
+	if !isAdminSession(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Direct client score updates are disabled"})
+		return
+	}
+
 	var req UpdateScoreRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body", "details": err.Error()})
@@ -186,17 +209,26 @@ func UpdateScore(c *gin.Context) {
 		return
 	}
 
-	// Get current user ID from context
-	userID, exists := c.Get("userID")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+	var targetUserID primitive.ObjectID
+	if strings.TrimSpace(req.UserID) != "" {
+		var err error
+		targetUserID, err = primitive.ObjectIDFromHex(strings.TrimSpace(req.UserID))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid user ID"})
+			return
+		}
+	} else if userID, exists := c.Get("userID"); exists {
+		if uid, ok := userID.(primitive.ObjectID); ok {
+			targetUserID = uid
+		}
+	}
+	if targetUserID.IsZero() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Target userId is required"})
 		return
 	}
 
-	currentUserID := userID.(primitive.ObjectID)
-
-	// Rate limiting check
-	if !checkRateLimit(currentUserID, req.Action) {
+	// Atomic rate limiting check
+	if !checkRateLimit(targetUserID, req.Action) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "Rate limit exceeded. Please try again later."})
 		return
 	}
@@ -220,13 +252,17 @@ func UpdateScore(c *gin.Context) {
 
 	result := userCollection.FindOneAndUpdate(
 		ctx,
-		bson.M{"_id": currentUserID},
+		bson.M{"_id": targetUserID},
 		update,
 		options.FindOneAndUpdate().SetReturnDocument(options.After),
 	)
 
 	var updatedUser models.User
 	if err := result.Decode(&updatedUser); err != nil {
+		if err == mongo.ErrNoDocuments {
+			c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
+			return
+		}
 		log.Printf("Error updating score: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update score"})
 		return
@@ -236,7 +272,7 @@ func UpdateScore(c *gin.Context) {
 	scoreCollection := db.MongoDatabase.Collection("score_updates")
 	scoreUpdate := models.ScoreUpdate{
 		ID:        primitive.NewObjectID(),
-		UserID:    currentUserID,
+		UserID:    targetUserID,
 		Points:    req.Points,
 		Action:    req.Action,
 		CreatedAt: time.Now(),
@@ -249,12 +285,12 @@ func UpdateScore(c *gin.Context) {
 	}
 
 	// Check for automatic badge awards
-	checkAndAwardBadges(ctx, currentUserID, updatedUser)
+	checkAndAwardBadges(ctx, targetUserID, updatedUser)
 
 	// Broadcast score update via WebSocket
 	websocket.BroadcastGamificationEvent(models.GamificationEvent{
 		Type:      "score_updated",
-		UserID:    currentUserID.Hex(),
+		UserID:    targetUserID.Hex(),
 		Points:    req.Points,
 		NewScore:  updatedUser.Score,
 		Action:    req.Action,
@@ -268,60 +304,66 @@ func UpdateScore(c *gin.Context) {
 	})
 }
 
-// checkRateLimit verifies if a request should be rate limited
+func ensureRateLimitIndexesForDB(ctx context.Context, database *mongo.Database) error {
+	rateLimitIndexState.mu.Lock()
+	alreadyEnsured := rateLimitIndexState.ensured[database]
+	rateLimitIndexState.mu.Unlock()
+	if alreadyEnsured {
+		return nil
+	}
+
+	if err := db.EnsureRateLimitIndexes(ctx, database); err != nil {
+		return err
+	}
+
+	rateLimitIndexState.mu.Lock()
+	rateLimitIndexState.ensured[database] = true
+	rateLimitIndexState.mu.Unlock()
+	return nil
+}
+
+// checkRateLimit atomically increments the fixed-window counter for (userID, action)
+// and returns true only if the resulting count does not exceed maxRequestsPerWindow.
 func checkRateLimit(userID primitive.ObjectID, action string) bool {
+	if db.MongoDatabase == nil {
+		return false
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	rateLimitCollection := db.MongoDatabase.Collection("rate_limits")
-	now := time.Now()
-	windowStart := now.Truncate(rateLimitWindow)
+	if err := ensureRateLimitIndexesForDB(ctx, db.MongoDatabase); err != nil {
+		log.Printf("Rate limit index initialization failed: %v", err)
+		return false
+	}
 
-	// Find or create rate limit entry
+	rateLimitCollection := db.MongoDatabase.Collection("rate_limits")
+	windowStart := time.Now().UTC().Truncate(rateLimitWindow)
+
 	filter := bson.M{
 		"userId":      userID,
 		"action":      action,
 		"windowStart": windowStart,
 	}
+	update := bson.M{
+		"$inc": bson.M{"count": 1},
+	}
+	opts := options.FindOneAndUpdate().
+		SetUpsert(true).
+		SetReturnDocument(options.After)
 
 	var entry models.RateLimitEntry
-	err := rateLimitCollection.FindOne(ctx, filter).Decode(&entry)
-
-	if err != nil {
-		// No entry exists, create one
-		newEntry := models.RateLimitEntry{
-			UserID:      userID,
-			Action:      action,
-			Count:       1,
-			WindowStart: windowStart,
-		}
-		rateLimitCollection.InsertOne(ctx, newEntry)
-		return true
+	err := rateLimitCollection.FindOneAndUpdate(ctx, filter, update, opts).Decode(&entry)
+	if err != nil && mongo.IsDuplicateKeyError(err) {
+		// Retry once if a concurrent goroutine created the window document first.
+		err = rateLimitCollection.FindOneAndUpdate(ctx, filter, update, opts).Decode(&entry)
 	}
-
-	// Check if limit exceeded
-	if entry.Count >= maxRequestsPerWindow {
+	if err != nil {
+		log.Printf("Rate limit check failed for user=%s action=%s: %v", userID.Hex(), action, err)
 		return false
 	}
 
-	// Increment count
-	update := bson.M{"$inc": bson.M{"count": 1}}
-	rateLimitCollection.UpdateOne(ctx, filter, update)
-
-	// Clean up old entries (background operation)
-	go cleanupOldRateLimits()
-
-	return true
-}
-
-// cleanupOldRateLimits removes rate limit entries older than the window
-func cleanupOldRateLimits() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	cutoff := time.Now().Add(-rateLimitWindow * 2)
-	rateLimitCollection := db.MongoDatabase.Collection("rate_limits")
-	rateLimitCollection.DeleteMany(ctx, bson.M{"windowStart": bson.M{"$lt": cutoff}})
+	return entry.Count <= maxRequestsPerWindow
 }
 
 // checkAndAwardBadges checks if user qualifies for automatic badges
@@ -332,43 +374,36 @@ func checkAndAwardBadges(ctx context.Context, userID primitive.ObjectID, user mo
 		hasBadge[badge] = true
 	}
 
-	// Check for Novice badge (first debate completed)
-	if user.Score >= 10 && !hasBadge["Novice"] {
-		update := bson.M{"$push": bson.M{"badges": "Novice"}}
-		userCollection.UpdateOne(ctx, bson.M{"_id": userID}, update)
-
+	awardIfEarned := func(badgeName string) {
+		res, err := userCollection.UpdateOne(
+			ctx,
+			bson.M{"_id": userID, "badges": bson.M{"$ne": badgeName}},
+			bson.M{"$addToSet": bson.M{"badges": badgeName}},
+		)
+		if err != nil || res.ModifiedCount == 0 {
+			return
+		}
 		websocket.BroadcastGamificationEvent(models.GamificationEvent{
 			Type:      "badge_awarded",
 			UserID:    userID.Hex(),
-			BadgeName: "Novice",
+			BadgeName: badgeName,
 			Timestamp: time.Now(),
 		})
+	}
+
+	// Check for Novice badge (first debate completed)
+	if user.Score >= 10 && !hasBadge["Novice"] {
+		awardIfEarned("Novice")
 	}
 
 	// Check for Streak5 badge (5 day streak)
 	if user.CurrentStreak >= 5 && !hasBadge["Streak5"] {
-		update := bson.M{"$push": bson.M{"badges": "Streak5"}}
-		userCollection.UpdateOne(ctx, bson.M{"_id": userID}, update)
-
-		websocket.BroadcastGamificationEvent(models.GamificationEvent{
-			Type:      "badge_awarded",
-			UserID:    userID.Hex(),
-			BadgeName: "Streak5",
-			Timestamp: time.Now(),
-		})
+		awardIfEarned("Streak5")
 	}
 
 	// Check for FactMaster badge (high score threshold, example: 500 points)
 	if user.Score >= 500 && !hasBadge["FactMaster"] {
-		update := bson.M{"$push": bson.M{"badges": "FactMaster"}}
-		userCollection.UpdateOne(ctx, bson.M{"_id": userID}, update)
-
-		websocket.BroadcastGamificationEvent(models.GamificationEvent{
-			Type:      "badge_awarded",
-			UserID:    userID.Hex(),
-			BadgeName: "FactMaster",
-			Timestamp: time.Now(),
-		})
+		awardIfEarned("FactMaster")
 	}
 }
 

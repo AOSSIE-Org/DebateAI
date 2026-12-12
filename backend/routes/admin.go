@@ -35,6 +35,9 @@ func SetupAdminRoutes(router *gin.Engine, configPath string) {
 		
 		// Admin action logs
 		admin.GET("/logs", controllers.GetAdminActionLogs)
+
+		// Gamification moderation (admin only)
+		admin.POST("/award-badge", controllers.AwardBadge)
 	}
 }
 

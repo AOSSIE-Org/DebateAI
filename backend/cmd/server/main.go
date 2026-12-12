@@ -127,8 +127,6 @@ func setupRouter(cfg *config.Config, configPath string) *gin.Engine {
 		auth.GET("/user/check-displayname", routes.CheckDisplayNameRouteHandler)
 		auth.GET("/leaderboard", routes.GetLeaderboardRouteHandler)
 
-		auth.POST("/api/award-badge", routes.AwardBadgeRouteHandler)
-		auth.POST("/api/update-score", routes.UpdateScoreRouteHandler)
 		auth.GET("/api/leaderboard", routes.GetGamificationLeaderboardRouteHandler)
 
 		routes.SetupDebateVsBotRoutes(auth)
