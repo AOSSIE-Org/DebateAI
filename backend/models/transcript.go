@@ -16,9 +16,10 @@ type DebateTranscript struct {
 }
 
 type DebateResult struct {
-	RoomID    string    `bson:"roomId" json:"roomId"`
-	Result    string    `bson:"result" json:"result"`
-	CreatedAt time.Time `bson:"createdAt" json:"createdAt"`
+	RoomID        string                 `bson:"roomId" json:"roomId"`
+	Result        string                 `bson:"result" json:"result"`
+	RatingSummary map[string]interface{} `bson:"ratingSummary,omitempty" json:"ratingSummary,omitempty"`
+	CreatedAt     time.Time              `bson:"createdAt" json:"createdAt"`
 }
 
 // SavedDebateTranscript represents a saved debate transcript that users can view later
