@@ -18,6 +18,27 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
+var (
+	ErrInvalidSubmission     = errors.New("invalid transcript submission")
+	ErrUnauthorizedSubmitter = errors.New("not authorized for this debate room")
+	ErrRoomNotFound          = errors.New("debate room not found")
+	ErrDebateNotFinished     = errors.New("debate has not finished")
+)
+
+type oneVOneRoomParticipant struct {
+	ID    string `bson:"id"`
+	Email string `bson:"email"`
+}
+
+type oneVOneRoomRecord struct {
+	ID           string                   `bson:"_id"`
+	Status       string                   `bson:"status"`
+	Phase        string                   `bson:"phase"`
+	Topic        string                   `bson:"topic"`
+	DebaterRoles map[string]string        `bson:"debaterRoles"`
+	Participants []oneVOneRoomParticipant `bson:"participants"`
+}
+
 type transcriptSubmissionLock struct {
 	mutex sync.Mutex
 	refs  int
@@ -60,11 +81,22 @@ func SubmitTranscripts(
 	opponentEmail string,
 	opponentTranscripts map[string]string,
 ) (map[string]interface{}, error) {
-	roomID = strings.ToLower(strings.TrimSpace(roomID))
+	roomID = strings.TrimSpace(roomID)
 	if roomID == "" {
-		return nil, errors.New("room ID is required")
+		return nil, fmt.Errorf("%w: room ID is required", ErrInvalidSubmission)
 	}
-	unlock := lockTranscriptSubmission(roomID)
+	role = strings.ToLower(strings.TrimSpace(role))
+	if role != "for" && role != "against" {
+		return nil, fmt.Errorf("%w: invalid role %q", ErrInvalidSubmission, role)
+	}
+	if strings.TrimSpace(opponentRole) != "" ||
+		strings.TrimSpace(opponentID) != "" ||
+		strings.TrimSpace(opponentEmail) != "" ||
+		len(opponentTranscripts) > 0 {
+		return nil, fmt.Errorf("%w: opponent transcripts and opponent identity cannot be supplied by the client", ErrInvalidSubmission)
+	}
+
+	unlock := lockTranscriptSubmission(strings.ToLower(roomID))
 	defer unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -74,23 +106,48 @@ func SubmitTranscripts(
 	transcriptCollection := db.MongoDatabase.Collection("debate_transcripts")
 	resultCollection := db.MongoDatabase.Collection("debate_results")
 
-	// Check if a judgment result already exists for this room
-	var existingResult models.DebateResult
-	err := resultCollection.FindOne(ctx, bson.M{"roomId": roomID}).Decode(&existingResult)
-	if err == nil {
-		// Judgment already exists, return it
-		return map[string]interface{}{
-			"message": "Debate already judged",
-			"result":  existingResult.Result,
-		}, nil
-	}
-	if err != mongo.ErrNoDocuments {
-		return nil, errors.New("failed to check existing result: " + err.Error())
-	}
-
 	teamDebate, err := loadTeamDebate(ctx, roomID)
 	if err != nil {
 		return nil, err
+	}
+
+	var callerUser models.User
+	if teamDebate != nil {
+		if !teamDebateHasSubmitter(teamDebate, role, email) {
+			return nil, fmt.Errorf("%w: authenticated user is not a member of the submitted team", ErrUnauthorizedSubmitter)
+		}
+	} else {
+		userCollection := db.MongoDatabase.Collection("users")
+		if err := findUserByEmailCaseInsensitive(ctx, userCollection, email, &callerUser); err != nil {
+			if errors.Is(err, mongo.ErrNoDocuments) {
+				return nil, fmt.Errorf("%w: authenticated user not found", ErrUnauthorizedSubmitter)
+			}
+			return nil, fmt.Errorf("failed to load authenticated user: %w", err)
+		}
+		room, err := load1v1Room(ctx, roomID)
+		if err != nil {
+			return nil, err
+		}
+		if err := validate1v1Submission(room, callerUser.ID.Hex(), callerUser.Email, role, transcripts); err != nil {
+			return nil, err
+		}
+	}
+
+	// Check if a judgment result already exists for this room (only after authorization).
+	var existingResult models.DebateResult
+	err = resultCollection.FindOne(ctx, bson.M{"roomId": roomID}).Decode(&existingResult)
+	if err == nil {
+		resp := map[string]interface{}{
+			"message": "Debate already judged",
+			"result":  existingResult.Result,
+		}
+		if existingResult.RatingSummary != nil {
+			resp["ratingSummary"] = existingResult.RatingSummary
+		}
+		return resp, nil
+	}
+	if err != mongo.ErrNoDocuments {
+		return nil, errors.New("failed to check existing result: " + err.Error())
 	}
 
 	// No judgment exists yet, proceed with transcript submission
@@ -100,12 +157,6 @@ func SubmitTranscripts(
 			return map[string]interface{}{
 				"message": "Debate has not ended",
 			}, nil
-		}
-		if role != "for" && role != "against" {
-			return nil, fmt.Errorf("invalid team debate role %q", role)
-		}
-		if !teamDebateHasSubmitter(teamDebate, role, email) {
-			return nil, errors.New("authenticated user is not a member of the submitted team")
 		}
 		if len(transcripts) > 0 {
 			if err := upsertTeamMemberTranscript(ctx, roomID, role, email, transcripts); err != nil {
@@ -142,27 +193,8 @@ func SubmitTranscripts(
 			}, nil
 		}
 	} else {
-		if len(transcripts) > 0 {
-			if err := upsertTranscript(ctx, transcriptCollection, roomID, role, email, transcripts); err != nil {
-				return nil, err
-			}
-		}
-
-		if opponentRole != "" && len(opponentTranscripts) > 0 {
-			resolvedEmail := opponentEmail
-			if resolvedEmail == "" && opponentID != "" {
-				if lookup, lookupErr := getUserEmailByID(ctx, opponentID); lookupErr == nil {
-					resolvedEmail = lookup
-				}
-			}
-			if resolvedEmail == "" && opponentID != "" {
-				resolvedEmail = opponentID
-			}
-			if resolvedEmail != "" {
-				if err := upsertTranscript(ctx, transcriptCollection, roomID, opponentRole, resolvedEmail, opponentTranscripts); err != nil {
-					return nil, err
-				}
-			}
+		if err := upsertTranscript(ctx, transcriptCollection, roomID, role, callerUser.Email, transcripts); err != nil {
+			return nil, err
 		}
 	}
 
@@ -328,6 +360,9 @@ func SubmitTranscripts(
 						"change": opponentRecord.RatingChange,
 					},
 				}
+				// Store the result after transcript and rating writes succeed.
+				// Keep RatingSummary so polling participants also receive it.
+				resultDoc.RatingSummary = ratingSummary
 			} else if err != nil {
 				return nil, fmt.Errorf("failed to check for previously saved debate transcript: %w", err)
 			}
@@ -429,6 +464,172 @@ func loadTeamDebate(ctx context.Context, roomID string) (*models.TeamDebate, err
 
 func GetTeamDebateByID(ctx context.Context, roomID string) (*models.TeamDebate, error) {
 	return loadTeamDebate(ctx, roomID)
+}
+
+func load1v1Room(ctx context.Context, roomID string) (*oneVOneRoomRecord, error) {
+	if db.MongoDatabase == nil {
+		return nil, errors.New("database is not initialized")
+	}
+	var room oneVOneRoomRecord
+	err := db.MongoDatabase.Collection("rooms").FindOne(ctx, bson.M{"_id": roomID}).Decode(&room)
+	if err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return nil, ErrRoomNotFound
+		}
+		return nil, fmt.Errorf("failed to load room: %w", err)
+	}
+	return &room, nil
+}
+
+func findUserByEmailCaseInsensitive(ctx context.Context, collection *mongo.Collection, email string, user *models.User) error {
+	normalized := strings.TrimSpace(email)
+	if normalized == "" {
+		return mongo.ErrNoDocuments
+	}
+	if err := collection.FindOne(ctx, bson.M{"email": normalized}).Decode(user); err == nil {
+		return nil
+	} else if !errors.Is(err, mongo.ErrNoDocuments) {
+		return err
+	}
+	lower := strings.ToLower(normalized)
+	if lower != normalized {
+		return collection.FindOne(ctx, bson.M{"email": lower}).Decode(user)
+	}
+	return mongo.ErrNoDocuments
+}
+
+func is1v1RoomParticipant(room *oneVOneRoomRecord, userID, email string) bool {
+	if room == nil {
+		return false
+	}
+	userID = strings.TrimSpace(userID)
+	email = strings.TrimSpace(email)
+	for _, p := range room.Participants {
+		if userID != "" && strings.TrimSpace(p.ID) == userID {
+			return true
+		}
+		if email != "" && strings.EqualFold(strings.TrimSpace(p.Email), email) {
+			return true
+		}
+	}
+	if userID != "" {
+		if _, ok := room.DebaterRoles[userID]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func validateTranscriptPhases(role string, transcripts map[string]string) error {
+	role = strings.ToLower(strings.TrimSpace(role))
+	allowed, ok := roleAllowedPhases[role]
+	if !ok {
+		return fmt.Errorf("%w: invalid role %q", ErrInvalidSubmission, role)
+	}
+	if len(transcripts) == 0 {
+		return fmt.Errorf("%w: transcripts cannot be empty", ErrInvalidSubmission)
+	}
+	for phase := range transcripts {
+		if !allowed[phase] {
+			return fmt.Errorf("%w: phase %q is not allowed for role %q", ErrInvalidSubmission, phase, role)
+		}
+	}
+	return nil
+}
+
+func validate1v1Submission(room *oneVOneRoomRecord, callerID, callerEmail, role string, transcripts map[string]string) error {
+	if room == nil {
+		return ErrRoomNotFound
+	}
+	role = strings.ToLower(strings.TrimSpace(role))
+	if err := validateTranscriptPhases(role, transcripts); err != nil {
+		return err
+	}
+
+	if !is1v1RoomParticipant(room, callerID, callerEmail) {
+		return fmt.Errorf("%w: authenticated user is not a participant in this room", ErrUnauthorizedSubmitter)
+	}
+
+	status := strings.ToLower(strings.TrimSpace(room.Status))
+	phase := strings.ToLower(strings.TrimSpace(room.Phase))
+	if status == "conceded" || phase == "conceded" {
+		return fmt.Errorf("%w: debate was conceded and cannot be judged", ErrDebateNotFinished)
+	}
+	if status != "finished" || (phase != "" && phase != "finished") {
+		return fmt.Errorf("%w: debate has not ended", ErrDebateNotFinished)
+	}
+
+	// Verify the room has an authoritative 2-debater role assignment and that
+	// the caller is submitting for their own assigned stance.
+	var forUserID, againstUserID string
+	for uid, assigned := range room.DebaterRoles {
+		switch strings.ToLower(strings.TrimSpace(assigned)) {
+		case "for":
+			if forUserID != "" && forUserID != uid {
+				return fmt.Errorf("%w: invalid debater role assignment", ErrDebateNotFinished)
+			}
+			forUserID = uid
+		case "against":
+			if againstUserID != "" && againstUserID != uid {
+				return fmt.Errorf("%w: invalid debater role assignment", ErrDebateNotFinished)
+			}
+			againstUserID = uid
+		}
+	}
+	if forUserID == "" || againstUserID == "" || forUserID == againstUserID {
+		return fmt.Errorf("%w: room does not have two assigned debaters", ErrDebateNotFinished)
+	}
+
+	assignedRole, hasRole := room.DebaterRoles[callerID]
+	if !hasRole || !strings.EqualFold(strings.TrimSpace(assignedRole), role) {
+		return fmt.Errorf("%w: submitted role %q does not match assigned debate role", ErrUnauthorizedSubmitter, role)
+	}
+
+	return nil
+}
+
+// AuthorizeDebateResultAccess ensures only participants of a team debate or 1v1
+// room can retrieve its stored judgment.
+func AuthorizeDebateResultAccess(ctx context.Context, roomID, email string) error {
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" {
+		return fmt.Errorf("%w: room ID is required", ErrInvalidSubmission)
+	}
+
+	teamDebate, err := loadTeamDebate(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	if teamDebate != nil {
+		normalizedEmail := strings.ToLower(strings.TrimSpace(email))
+		for _, member := range append(append([]models.TeamMember{}, teamDebate.Team1Members...), teamDebate.Team2Members...) {
+			if normalizedEmail != "" && strings.EqualFold(strings.TrimSpace(member.Email), normalizedEmail) {
+				return nil
+			}
+		}
+		for _, participant := range teamDebate.Participants {
+			if normalizedEmail != "" && strings.EqualFold(strings.TrimSpace(participant.Email), normalizedEmail) {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: only debate participants can view this judgment", ErrUnauthorizedSubmitter)
+	}
+
+	room, err := load1v1Room(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	var callerUser models.User
+	if err := findUserByEmailCaseInsensitive(ctx, db.MongoDatabase.Collection("users"), email, &callerUser); err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return fmt.Errorf("%w: authenticated user not found", ErrUnauthorizedSubmitter)
+		}
+		return fmt.Errorf("failed to load authenticated user: %w", err)
+	}
+	if !is1v1RoomParticipant(room, callerUser.ID.Hex(), callerUser.Email) {
+		return fmt.Errorf("%w: only debate participants can view this judgment", ErrUnauthorizedSubmitter)
+	}
+	return nil
 }
 
 func teamMembersForRole(debate *models.TeamDebate, role string) ([]models.TeamMember, error) {

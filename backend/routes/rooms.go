@@ -20,10 +20,14 @@ import (
 
 // Room represents a debate room.
 type Room struct {
-	ID           string        `json:"id" bson:"_id"`
-	Type         string        `json:"type" bson:"type"`
-	OwnerID      string        `json:"ownerId" bson:"ownerId"`
-	Participants []Participant `json:"participants" bson:"participants"`
+	ID           string            `json:"id" bson:"_id"`
+	Type         string            `json:"type" bson:"type"`
+	OwnerID      string            `json:"ownerId" bson:"ownerId"`
+	Status       string            `json:"status,omitempty" bson:"status,omitempty"`
+	Phase        string            `json:"phase,omitempty" bson:"phase,omitempty"`
+	Topic        string            `json:"topic,omitempty" bson:"topic,omitempty"`
+	DebaterRoles map[string]string `json:"debaterRoles,omitempty" bson:"debaterRoles,omitempty"`
+	Participants []Participant     `json:"participants" bson:"participants"`
 }
 
 // Participant represents a user in a room.
@@ -187,9 +191,31 @@ func JoinRoomHandler(c *gin.Context) {
 		Email:     user.Email,
 	}
 
-	// Use atomic operation to join room
+	// Check room existence and enforce 1v1 capacity / lifecycle bounds atomically.
 	roomCollection := db.MongoDatabase.Collection("rooms")
-	filter := bson.M{"_id": roomId}
+	var existingRoom Room
+	if err := roomCollection.FindOne(ctx, bson.M{"_id": roomId}).Decode(&existingRoom); err != nil {
+		if err == mongo.ErrNoDocuments {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Room not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch room"})
+		return
+	}
+
+	filter := bson.M{
+		"_id":    roomId,
+		"status": bson.M{"$nin": bson.A{"finished", "conceded"}},
+		"$or": bson.A{
+			bson.M{"participants.id": participant.ID},
+			bson.M{
+				"status": bson.M{"$ne": "active"},
+				"$expr": bson.M{
+					"$lt": bson.A{bson.M{"$size": "$participants"}, 2},
+				},
+			},
+		},
+	}
 	update := mongo.Pipeline{
 		bson.D{{Key: "$set", Value: bson.D{
 			{Key: "participants", Value: bson.D{{Key: "$cond", Value: bson.A{
@@ -214,6 +240,10 @@ func JoinRoomHandler(c *gin.Context) {
 
 	var updatedRoom Room
 	if err := roomCollection.FindOneAndUpdate(ctx, filter, update, opts).Decode(&updatedRoom); err != nil {
+		if err == mongo.ErrNoDocuments {
+			c.JSON(http.StatusConflict, gin.H{"error": "Room is full or debate has already started"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not join room"})
 		return
 	}

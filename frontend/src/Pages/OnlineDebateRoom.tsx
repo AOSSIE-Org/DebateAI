@@ -206,6 +206,7 @@ const OnlineDebateRoom = (): JSX.Element => {
   const judgePollRef = useRef<NodeJS.Timeout | null>(null);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submissionStartedRef = useRef(false);
+  const concededRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -534,103 +535,104 @@ const OnlineDebateRoom = (): JSX.Element => {
     localRole && peerRole && localRole !== peerRole
   );
 
-  const startJudgmentPolling = useCallback(
-    (role: DebateRole) => {
-      const token = getAuthToken();
-      if (!token) {
-        setPopup({
-          show: true,
-          message: "Session expired. Please sign in again.",
-          isJudging: false,
-        });
-        submissionStartedRef.current = false;
-        return;
-      }
+  const startJudgmentPolling = useCallback(() => {
+    const token = getAuthToken();
+    if (!token) {
+      setPopup({
+        show: true,
+        message: "Session expired. Please sign in again.",
+        isJudging: false,
+      });
+      submissionStartedRef.current = false;
+      return;
+    }
 
-      if (judgePollRef.current) {
-        return;
-      }
+    if (judgePollRef.current) {
+      return;
+    }
 
-      judgePollRef.current = setInterval(async () => {
-        try {
-          const pollResponse = await fetch(`${BASE_URL}/submit-transcripts`, {
-            method: "POST",
+    judgePollRef.current = setInterval(async () => {
+      try {
+        const pollResponse = await fetch(
+          `${BASE_URL}/debate-results/${encodeURIComponent(roomId || "")}`,
+          {
+            method: "GET",
             headers: {
-              "Content-Type": "application/json",
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify({ roomId, role, transcripts: {} }),
-          });
+          }
+        );
 
-          if (!pollResponse.ok) {
-            if (pollResponse.status === 401) {
-              setPopup({
-                show: true,
-                message: "Session expired. Please sign in again.",
-                isJudging: false,
-              });
-            }
-            if (judgePollRef.current) {
-              clearInterval(judgePollRef.current);
-              judgePollRef.current = null;
-            }
-            submissionStartedRef.current = false;
-            return;
-          }
+        if (pollResponse.status === 202) {
+          return;
+        }
 
-          const pollData = await pollResponse.json();
-          if (pollData.ratingSummary) {
-            setRatingSummary(pollData.ratingSummary as RatingSummary);
+        if (!pollResponse.ok) {
+          if (pollResponse.status === 401) {
+            setPopup({
+              show: true,
+              message: "Session expired. Please sign in again.",
+              isJudging: false,
+            });
+          } else {
+            setPopup({
+              show: true,
+              message:
+                "Error occurred while retrieving judgment. Please try again.",
+              isJudging: false,
+            });
           }
-          if (
-            pollData.message === "Debate judged" ||
-            pollData.message === "Debate already judged"
-          ) {
-            if (judgePollRef.current) {
-              clearInterval(judgePollRef.current);
-              judgePollRef.current = null;
-            }
-            const jsonString = extractJSON(pollData.result);
-            const judgment: JudgmentData = JSON.parse(jsonString);
-            setJudgmentData(judgment);
-            setPopup({ show: false, message: "" });
-            setShowJudgment(true);
-            submissionStartedRef.current = false;
-          }
-        } catch (error) {
           if (judgePollRef.current) {
             clearInterval(judgePollRef.current);
             judgePollRef.current = null;
           }
           submissionStartedRef.current = false;
-          console.error("Error retrieving judgment:", error);
-          setPopup({
-            show: true,
-            message:
-              "Error occurred while retrieving judgment. Please try again.",
-            isJudging: false,
-          });
+          return;
         }
-      }, 2000);
-    },
-    [roomId, setPopup, setRatingSummary]
-  );
 
-  // Function to send transcripts to backend
+        const pollData = await pollResponse.json();
+        if (pollData.ratingSummary) {
+          setRatingSummary(pollData.ratingSummary as RatingSummary);
+        }
+        if (
+          pollData.message === "Debate judged" ||
+          pollData.message === "Debate already judged"
+        ) {
+          if (judgePollRef.current) {
+            clearInterval(judgePollRef.current);
+            judgePollRef.current = null;
+          }
+          const jsonString = extractJSON(pollData.result);
+          const judgment: JudgmentData = JSON.parse(jsonString);
+          setJudgmentData(judgment);
+          setPopup({ show: false, message: "" });
+          setShowJudgment(true);
+          submissionStartedRef.current = false;
+        }
+      } catch (error) {
+        if (judgePollRef.current) {
+          clearInterval(judgePollRef.current);
+          judgePollRef.current = null;
+        }
+        submissionStartedRef.current = false;
+        console.error("Error retrieving judgment:", error);
+        setPopup({
+          show: true,
+          message:
+            "Error occurred while retrieving judgment. Please try again.",
+          isJudging: false,
+        });
+      }
+    }, 2000);
+  }, [roomId, setPopup, setRatingSummary]);
+
+  // Function to send the authenticated participant's own transcripts to backend
   const sendTranscriptsToBackend = useCallback(
     async (
-      roomId: string,
+      targetRoomId: string,
       role: DebateRole,
-      transcripts: { [key in DebatePhase]?: string },
-      opponentRole: DebateRole,
-      opponentId: string | null,
-      opponentEmail: string | null,
-      opponentTranscripts: { [key in DebatePhase]?: string }
-    ) => {
-      if (!isRoomOwner) {
-        return null;
-      }
-
+      transcripts: { [key in DebatePhase]?: string }
+    ): Promise<{ judgment: JudgmentData | null; waiting: boolean }> => {
       const token = getAuthToken();
       if (!token) {
         throw new Error("No auth token found. Please sign in again.");
@@ -644,13 +646,9 @@ const OnlineDebateRoom = (): JSX.Element => {
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
-            roomId,
+            roomId: targetRoomId,
             role,
             transcripts,
-            opponentRole,
-            opponentId,
-            opponentEmail,
-            opponentTranscripts,
           }),
         });
 
@@ -673,12 +671,17 @@ const OnlineDebateRoom = (): JSX.Element => {
         }
 
         if (result.message === "Waiting for opponent submission") {
+          setPopup({
+            show: true,
+            message: "Waiting for opponent to submit their transcript...",
+            isJudging: true,
+          });
           if (judgePollRef.current) {
             clearInterval(judgePollRef.current);
             judgePollRef.current = null;
           }
-          startJudgmentPolling(role);
-          return null;
+          startJudgmentPolling();
+          return { judgment: null, waiting: true };
         }
 
         if (
@@ -687,7 +690,7 @@ const OnlineDebateRoom = (): JSX.Element => {
         ) {
           const jsonString = extractJSON(result.result);
           const judgment: JudgmentData = JSON.parse(jsonString);
-          return judgment;
+          return { judgment, waiting: false };
         }
       } catch (error) {
         if (judgePollRef.current) {
@@ -697,14 +700,14 @@ const OnlineDebateRoom = (): JSX.Element => {
         throw error;
       }
 
-      return null;
+      return { judgment: null, waiting: false };
     },
-    [isRoomOwner, setPopup, setRatingSummary, startJudgmentPolling]
+    [setPopup, setRatingSummary, startJudgmentPolling]
   );
 
-  // Log message history, collect transcripts, and send to backend
+  // Log message history, collect this user's own transcripts, and send to backend
   const logMessageHistory = useCallback(async () => {
-    if (submissionStartedRef.current) {
+    if (submissionStartedRef.current || concededRef.current) {
       return;
     }
 
@@ -714,17 +717,6 @@ const OnlineDebateRoom = (): JSX.Element => {
         message: "Please select a role before the debate ends.",
         isJudging: false,
       });
-      return;
-    }
-
-    if (!isRoomOwner) {
-      submissionStartedRef.current = true;
-      setPopup({
-        show: true,
-        message: "Waiting for debate judgment...",
-        isJudging: true,
-      });
-      startJudgmentPolling(localRole);
       return;
     }
 
@@ -749,7 +741,7 @@ const OnlineDebateRoom = (): JSX.Element => {
       return rolePhases.reduce((acc, phase) => {
         const storageKey = `${roomId}_${phase}_${role}`;
         const stored = storageKey ? localStorage.getItem(storageKey) : null;
-        const fromState = speechTranscripts[phase] ?? "";
+        const fromState = speechTranscriptsRef.current[phase] ?? "";
         const combined =
           (typeof fromState === "string" && fromState.trim().length > 0
             ? fromState
@@ -759,20 +751,7 @@ const OnlineDebateRoom = (): JSX.Element => {
       }, {} as { [key in DebatePhase]?: string });
     };
 
-    const ownerTranscripts = gatherTranscriptsForRole(localRole);
-    const opponentRole: DebateRole = localRole === "for" ? "against" : "for";
-    const opponentTranscripts = gatherTranscriptsForRole(opponentRole);
-
-    const opponentDetails =
-      opponentUser ||
-      roomParticipants.find(
-        (participant) => participant.id !== currentUser?.id
-      ) ||
-      null;
-
-    const opponentId = opponentDetails?.id ?? null;
-    const opponentEmail =
-      (opponentDetails as UserDetails & { email?: string })?.email ?? null;
+    const ownTranscripts = gatherTranscriptsForRole(localRole);
 
     setRatingSummary(null);
     setPopup({
@@ -783,21 +762,17 @@ const OnlineDebateRoom = (): JSX.Element => {
 
     if (roomId && localRole) {
       try {
-        const judgment = await sendTranscriptsToBackend(
+        const { judgment, waiting } = await sendTranscriptsToBackend(
           roomId,
           localRole,
-          ownerTranscripts,
-          opponentRole,
-          opponentId,
-          opponentEmail,
-          opponentTranscripts
+          ownTranscripts
         );
         if (judgment) {
           setJudgmentData(judgment);
           setPopup({ show: false, message: "" });
           setShowJudgment(true);
-        } else {
-          // Let manual judging kick in later
+          submissionStartedRef.current = false;
+        } else if (!waiting) {
           submissionStartedRef.current = false;
         }
       } catch (error) {
@@ -807,8 +782,9 @@ const OnlineDebateRoom = (): JSX.Element => {
         );
         submissionStartedRef.current = false;
         setPopup({
-          show: false,
+          show: true,
           message: "Error occurred while judging. Please try again.",
+          isJudging: false,
         });
       }
     } else {
@@ -818,36 +794,27 @@ const OnlineDebateRoom = (): JSX.Element => {
       );
       setPopup({ show: false, message: "" });
     }
-  }, [
-    localRole,
-    roomId,
-    isRoomOwner,
-    speechTranscripts,
-    opponentUser,
-    roomParticipants,
-    currentUser,
-    sendTranscriptsToBackend,
-    startJudgmentPolling,
-  ]);
+  }, [localRole, roomId, sendTranscriptsToBackend]);
 
   const handleConcede = useCallback(() => {
+    concededRef.current = true;
     setIsConcedeDialogOpen(false);
-      if (wsRef.current) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: "concede",
-            room: roomId,
-            userId: currentUserId,
-            username: currentUser?.displayName || "User",
-          })
-        );
-      }
-      setDebatePhase(DebatePhase.Finished);
-      setPopup({
-        show: true,
-        message: "You have conceded the debate.",
-        isJudging: false,
-      });
+    if (wsRef.current) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: "concede",
+          room: roomId,
+          userId: currentUserId,
+          username: currentUser?.displayName || "User",
+        })
+      );
+    }
+    setDebatePhase(DebatePhase.Finished);
+    setPopup({
+      show: true,
+      message: "You have conceded the debate.",
+      isJudging: false,
+    });
   }, [roomId, currentUserId, currentUser, setDebatePhase, setPopup]);
 
   const handlePhaseDone = useCallback(() => {
@@ -1390,6 +1357,7 @@ const OnlineDebateRoom = (): JSX.Element => {
           }
           break;
         case "concede":
+          concededRef.current = true;
           setDebatePhase(DebatePhase.Finished);
           setPopup({
             show: true,
@@ -2125,6 +2093,7 @@ const OnlineDebateRoom = (): JSX.Element => {
   useEffect(() => {
     if (debatePhase !== DebatePhase.Finished) {
       submissionStartedRef.current = false;
+      concededRef.current = false;
     }
   }, [debatePhase]);
 
