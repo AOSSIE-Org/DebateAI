@@ -877,7 +877,7 @@ const DebateRoom: React.FC = () => {
                   <span className="w-2 h-2 bg-primary rounded-full animate-bounce"></span>
                 </div>
                 <span className="text-xs text-muted-foreground italic ml-1.5">
-                  {debateData.botName} is typing...
+                  {debateData?.botName || "Bot"} is typing...
                 </span>
               </div>
             )}
