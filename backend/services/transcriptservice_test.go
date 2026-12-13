@@ -1,10 +1,13 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	"arguehub/db"
 	"arguehub/models"
 )
 
@@ -151,5 +154,113 @@ func TestTeamDebateSubmittersFallBackToRosterForLegacyDebates(t *testing.T) {
 	}
 	if len(submitters) != 1 || submitters[0] != "legacy-member@example.com" {
 		t.Fatalf("teamDebateSubmitters() = %v, want [legacy-member@example.com]", submitters)
+	}
+}
+
+func TestValidate1v1Submission(t *testing.T) {
+	baseRoom := func() *oneVOneRoomRecord {
+		return &oneVOneRoomRecord{
+			ID:     "123456",
+			Status: "finished",
+			Phase:  "finished",
+			DebaterRoles: map[string]string{
+				"user-for":     "for",
+				"user-against": "against",
+			},
+			Participants: []oneVOneRoomParticipant{
+				{ID: "user-for", Email: "for@example.com"},
+				{ID: "user-against", Email: "against@example.com"},
+			},
+		}
+	}
+
+	validForTranscripts := map[string]string{
+		"openingFor":       "Opening argument",
+		"crossForQuestion": "Question",
+		"crossForAnswer":   "Answer",
+		"closingFor":       "Closing argument",
+	}
+	validAgainstTranscripts := map[string]string{
+		"openingAgainst":       "Counter argument",
+		"crossAgainstAnswer":   "Answer",
+		"crossAgainstQuestion": "Question",
+		"closingAgainst":       "Closing argument",
+	}
+
+	t.Run("accepts valid for and against participants", func(t *testing.T) {
+		room := baseRoom()
+		if err := validate1v1Submission(room, "user-for", "for@example.com", "for", validForTranscripts); err != nil {
+			t.Fatalf("valid for submission rejected: %v", err)
+		}
+		if err := validate1v1Submission(room, "user-against", "against@example.com", "against", validAgainstTranscripts); err != nil {
+			t.Fatalf("valid against submission rejected: %v", err)
+		}
+	})
+
+	t.Run("rejects non-participant", func(t *testing.T) {
+		room := baseRoom()
+		err := validate1v1Submission(room, "attacker-id", "attacker@example.com", "for", validForTranscripts)
+		if !errors.Is(err, ErrUnauthorizedSubmitter) {
+			t.Fatalf("err = %v, want ErrUnauthorizedSubmitter", err)
+		}
+	})
+
+	t.Run("rejects wrong stance for participant", func(t *testing.T) {
+		room := baseRoom()
+		err := validate1v1Submission(room, "user-for", "for@example.com", "against", validAgainstTranscripts)
+		if !errors.Is(err, ErrUnauthorizedSubmitter) {
+			t.Fatalf("err = %v, want ErrUnauthorizedSubmitter", err)
+		}
+	})
+
+	t.Run("rejects unfinished or conceded rooms", func(t *testing.T) {
+		for _, status := range []string{"", "waiting", "active", "conceded"} {
+			room := baseRoom()
+			room.Status = status
+			room.Phase = status
+			err := validate1v1Submission(room, "user-for", "for@example.com", "for", validForTranscripts)
+			if !errors.Is(err, ErrDebateNotFinished) {
+				t.Fatalf("status=%q: err = %v, want ErrDebateNotFinished", status, err)
+			}
+		}
+	})
+
+	t.Run("rejects missing opponent role assignment", func(t *testing.T) {
+		room := baseRoom()
+		room.DebaterRoles = map[string]string{"user-for": "for"}
+		err := validate1v1Submission(room, "user-for", "for@example.com", "for", validForTranscripts)
+		if !errors.Is(err, ErrDebateNotFinished) {
+			t.Fatalf("err = %v, want ErrDebateNotFinished", err)
+		}
+	})
+
+	t.Run("rejects cross-side phases and empty transcripts", func(t *testing.T) {
+		room := baseRoom()
+		err := validate1v1Submission(room, "user-for", "for@example.com", "for", map[string]string{
+			"openingAgainst": "forged opponent phase",
+		})
+		if !errors.Is(err, ErrInvalidSubmission) {
+			t.Fatalf("cross-side phase err = %v, want ErrInvalidSubmission", err)
+		}
+
+		err = validate1v1Submission(room, "user-for", "for@example.com", "for", map[string]string{})
+		if !errors.Is(err, ErrInvalidSubmission) {
+			t.Fatalf("empty transcripts err = %v, want ErrInvalidSubmission", err)
+		}
+	})
+}
+
+func TestSubmitTranscriptsNilDatabaseReturnsError(t *testing.T) {
+	prevDB := db.MongoDatabase
+	db.MongoDatabase = nil
+	t.Cleanup(func() { db.MongoDatabase = prevDB })
+
+	_, err := SubmitTranscripts("123456", "for", "for@example.com", map[string]string{"openingFor": "test"}, "", "", "", nil)
+	if err == nil || !strings.Contains(err.Error(), "database is not initialized") {
+		t.Fatalf("SubmitTranscripts() err = %v, want database is not initialized", err)
+	}
+
+	if err := AuthorizeDebateResultAccess(context.Background(), "123456", "for@example.com"); err == nil || !strings.Contains(err.Error(), "database is not initialized") {
+		t.Fatalf("AuthorizeDebateResultAccess() err = %v, want database is not initialized", err)
 	}
 }

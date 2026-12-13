@@ -2,7 +2,9 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -15,7 +17,6 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
-	"os"
 )
 
 // SubmitTranscriptsRequest represents the request to submit debate transcripts
@@ -41,17 +42,21 @@ type SaveTranscriptRequest struct {
 
 // SubmitTranscripts handles the submission of debate transcripts
 func SubmitTranscripts(c *gin.Context) {
-	token := c.GetHeader("Authorization")
-	if token == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization token required"})
-		return
-	}
+	email := strings.TrimSpace(c.GetString("email"))
+	if email == "" {
+		token := c.GetHeader("Authorization")
+		if token == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization token required"})
+			return
+		}
 
-	token = strings.TrimPrefix(token, "Bearer ")
-	valid, email, err := utils.ValidateTokenAndFetchEmail("./config/config.prod.yml", token, c)
-	if err != nil || !valid || email == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token"})
-		return
+		token = strings.TrimPrefix(token, "Bearer ")
+		valid, parsedEmail, err := utils.ValidateTokenAndFetchEmail("./config/config.prod.yml", token, c)
+		if err != nil || !valid || parsedEmail == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token"})
+			return
+		}
+		email = parsedEmail
 	}
 
 	var req SubmitTranscriptsRequest
@@ -72,7 +77,18 @@ func SubmitTranscripts(c *gin.Context) {
 	)
 
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		switch {
+		case errors.Is(err, services.ErrInvalidSubmission):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		case errors.Is(err, services.ErrUnauthorizedSubmitter):
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		case errors.Is(err, services.ErrRoomNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		case errors.Is(err, services.ErrDebateNotFinished):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		}
 		return
 	}
 
@@ -511,31 +527,31 @@ func GetDebateResultHandler(c *gin.Context) {
 		return
 	}
 
+	email := strings.TrimSpace(c.GetString("email"))
+	if email == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
 
-	teamDebate, err := services.GetTeamDebateByID(ctx, roomID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve debate"})
+	if err := services.AuthorizeDebateResultAccess(ctx, roomID, email); err != nil {
+		switch {
+		case errors.Is(err, services.ErrInvalidSubmission):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		case errors.Is(err, services.ErrRoomNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		case errors.Is(err, services.ErrUnauthorizedSubmitter):
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve debate"})
+		}
 		return
-	}
-	if teamDebate != nil {
-		email := strings.ToLower(strings.TrimSpace(c.GetString("email")))
-		isParticipant := false
-		for _, member := range append(append([]models.TeamMember{}, teamDebate.Team1Members...), teamDebate.Team2Members...) {
-			if email != "" && strings.EqualFold(strings.TrimSpace(member.Email), email) {
-				isParticipant = true
-				break
-			}
-		}
-		if !isParticipant {
-			c.JSON(http.StatusForbidden, gin.H{"error": "Only debate participants can view this judgment"})
-			return
-		}
 	}
 
 	var result models.DebateResult
-	err = db.MongoDatabase.Collection("debate_results").FindOne(ctx, bson.M{"roomId": roomID}).Decode(&result)
+	err := db.MongoDatabase.Collection("debate_results").FindOne(ctx, bson.M{"roomId": roomID}).Decode(&result)
 	if err == mongo.ErrNoDocuments {
 		c.JSON(http.StatusAccepted, gin.H{"message": "Judgment pending"})
 		return
@@ -544,5 +560,9 @@ func GetDebateResultHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve debate judgment"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "Debate judged", "result": result.Result})
+	resp := gin.H{"message": "Debate judged", "result": result.Result}
+	if result.RatingSummary != nil {
+		resp["ratingSummary"] = result.RatingSummary
+	}
+	c.JSON(http.StatusOK, resp)
 }
