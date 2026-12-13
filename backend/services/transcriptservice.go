@@ -95,6 +95,9 @@ func SubmitTranscripts(
 		len(opponentTranscripts) > 0 {
 		return nil, fmt.Errorf("%w: opponent transcripts and opponent identity cannot be supplied by the client", ErrInvalidSubmission)
 	}
+	if db.MongoDatabase == nil {
+		return nil, errors.New("database is not initialized")
+	}
 
 	unlock := lockTranscriptSubmission(strings.ToLower(roomID))
 	defer unlock()
@@ -594,6 +597,9 @@ func AuthorizeDebateResultAccess(ctx context.Context, roomID, email string) erro
 	roomID = strings.TrimSpace(roomID)
 	if roomID == "" {
 		return fmt.Errorf("%w: room ID is required", ErrInvalidSubmission)
+	}
+	if db.MongoDatabase == nil {
+		return errors.New("database is not initialized")
 	}
 
 	teamDebate, err := loadTeamDebate(ctx, roomID)

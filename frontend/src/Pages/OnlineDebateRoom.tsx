@@ -36,6 +36,7 @@ enum DebatePhase {
   ClosingFor = "closingFor",
   ClosingAgainst = "closingAgainst",
   Finished = "finished",
+  Conceded = "conceded",
 }
 
 // Define debate roles
@@ -534,6 +535,9 @@ const OnlineDebateRoom = (): JSX.Element => {
   const rolesAreOpposite = Boolean(
     localRole && peerRole && localRole !== peerRole
   );
+  const isTerminalPhase =
+    debatePhase === DebatePhase.Finished ||
+    debatePhase === DebatePhase.Conceded;
 
   const startJudgmentPolling = useCallback(() => {
     const token = getAuthToken();
@@ -551,7 +555,27 @@ const OnlineDebateRoom = (): JSX.Element => {
       return;
     }
 
+    const deadline = Date.now() + 150_000;
+    const stopPolling = () => {
+      if (judgePollRef.current) {
+        clearInterval(judgePollRef.current);
+        judgePollRef.current = null;
+      }
+      submissionStartedRef.current = false;
+    };
+
     judgePollRef.current = setInterval(async () => {
+      if (Date.now() >= deadline) {
+        stopPolling();
+        setPopup({
+          show: true,
+          message:
+            "The AI judge is taking longer than expected. Please check your debate history shortly.",
+          isJudging: false,
+        });
+        return;
+      }
+
       try {
         const pollResponse = await fetch(
           `${BASE_URL}/debate-results/${encodeURIComponent(roomId || "")}`,
@@ -568,6 +592,10 @@ const OnlineDebateRoom = (): JSX.Element => {
         }
 
         if (!pollResponse.ok) {
+          const errorBody: { error?: string; message?: string } | null =
+            await pollResponse.json().catch(() => null);
+          const serverMessage = errorBody?.error || errorBody?.message;
+          stopPolling();
           if (pollResponse.status === 401) {
             setPopup({
               show: true,
@@ -578,15 +606,11 @@ const OnlineDebateRoom = (): JSX.Element => {
             setPopup({
               show: true,
               message:
-                "Error occurred while retrieving judgment. Please try again.",
+                serverMessage ||
+                `Failed to retrieve judgment (${pollResponse.status}). Please try again.`,
               isJudging: false,
             });
           }
-          if (judgePollRef.current) {
-            clearInterval(judgePollRef.current);
-            judgePollRef.current = null;
-          }
-          submissionStartedRef.current = false;
           return;
         }
 
@@ -598,28 +622,22 @@ const OnlineDebateRoom = (): JSX.Element => {
           pollData.message === "Debate judged" ||
           pollData.message === "Debate already judged"
         ) {
-          if (judgePollRef.current) {
-            clearInterval(judgePollRef.current);
-            judgePollRef.current = null;
-          }
+          stopPolling();
           const jsonString = extractJSON(pollData.result);
           const judgment: JudgmentData = JSON.parse(jsonString);
           setJudgmentData(judgment);
           setPopup({ show: false, message: "" });
           setShowJudgment(true);
-          submissionStartedRef.current = false;
         }
       } catch (error) {
-        if (judgePollRef.current) {
-          clearInterval(judgePollRef.current);
-          judgePollRef.current = null;
-        }
-        submissionStartedRef.current = false;
+        stopPolling();
         console.error("Error retrieving judgment:", error);
         setPopup({
           show: true,
           message:
-            "Error occurred while retrieving judgment. Please try again.",
+            error instanceof Error && error.message
+              ? error.message
+              : "Error occurred while retrieving judgment. Please try again.",
           isJudging: false,
         });
       }
@@ -635,7 +653,7 @@ const OnlineDebateRoom = (): JSX.Element => {
     ): Promise<{ judgment: JudgmentData | null; waiting: boolean }> => {
       const token = getAuthToken();
       if (!token) {
-        throw new Error("No auth token found. Please sign in again.");
+        throw new Error("Session expired. Please sign in again.");
       }
 
       try {
@@ -653,15 +671,15 @@ const OnlineDebateRoom = (): JSX.Element => {
         });
 
         if (!response.ok) {
+          const errorBody: { error?: string; message?: string } | null =
+            await response.json().catch(() => null);
+          const serverMessage = errorBody?.error || errorBody?.message;
           if (response.status === 401) {
-            setPopup({
-              show: true,
-              message: "Session expired. Please sign in again.",
-              isJudging: false,
-            });
+            throw new Error("Session expired. Please sign in again.");
           }
           throw new Error(
-            `Failed to send transcripts: ${response.status} ${response.statusText}`
+            serverMessage ||
+              `Failed to send transcripts: ${response.status} ${response.statusText}`
           );
         }
 
@@ -783,7 +801,10 @@ const OnlineDebateRoom = (): JSX.Element => {
         submissionStartedRef.current = false;
         setPopup({
           show: true,
-          message: "Error occurred while judging. Please try again.",
+          message:
+            error instanceof Error && error.message
+              ? error.message
+              : "Error occurred while judging. Please try again.",
           isJudging: false,
         });
       }
@@ -809,7 +830,7 @@ const OnlineDebateRoom = (): JSX.Element => {
         })
       );
     }
-    setDebatePhase(DebatePhase.Finished);
+    setDebatePhase(DebatePhase.Conceded);
     setPopup({
       show: true,
       message: "You have conceded the debate.",
@@ -1288,8 +1309,19 @@ const OnlineDebateRoom = (): JSX.Element => {
           break;
         case "roomParticipants":
           if (data.roomParticipants) {
+            if (typeof data.topic === "string" && data.topic.trim().length > 0) {
+              setTopic(data.topic);
+            }
             if (data.phase) {
               setDebatePhase(data.phase);
+              if (data.phase === DebatePhase.Conceded) {
+                concededRef.current = true;
+                setPopup({
+                  show: true,
+                  message: "This debate has been conceded.",
+                  isJudging: false,
+                });
+              }
             }
             console.debug(
               "Received room participants update:",
@@ -1358,12 +1390,20 @@ const OnlineDebateRoom = (): JSX.Element => {
           break;
         case "concede":
           concededRef.current = true;
-          setDebatePhase(DebatePhase.Finished);
+          setDebatePhase(DebatePhase.Conceded);
           setPopup({
             show: true,
             message: `${
               data.username || "Opponent"
             } has conceded the debate. You win!`,
+            isJudging: false,
+          });
+          break;
+        case "concedeRejected":
+          concededRef.current = false;
+          setPopup({
+            show: true,
+            message: data.reason || "Unable to concede right now.",
             isJudging: false,
           });
           break;
@@ -1764,7 +1804,7 @@ const OnlineDebateRoom = (): JSX.Element => {
           if (
             isMyTurn &&
             debatePhase !== DebatePhase.Setup &&
-            debatePhase !== DebatePhase.Finished &&
+            !isTerminalPhase &&
             !isAutoMuted
           ) {
             setTimeout(() => {
@@ -1805,7 +1845,7 @@ const OnlineDebateRoom = (): JSX.Element => {
                     recognitionRef.current &&
                     isMyTurn &&
                     debatePhase !== DebatePhase.Setup &&
-                    debatePhase !== DebatePhase.Finished &&
+                    !isTerminalPhase &&
                     !isAutoMuted
                   ) {
                     try {
@@ -1848,7 +1888,7 @@ const OnlineDebateRoom = (): JSX.Element => {
                     recognitionRef.current &&
                     isMyTurn &&
                     debatePhase !== DebatePhase.Setup &&
-                    debatePhase !== DebatePhase.Finished &&
+                    !isTerminalPhase &&
                     !isAutoMuted
                   ) {
                     try {
@@ -1933,7 +1973,7 @@ const OnlineDebateRoom = (): JSX.Element => {
       !recognitionRef.current ||
       isListening ||
       debatePhase === DebatePhase.Setup ||
-      debatePhase === DebatePhase.Finished ||
+      isTerminalPhase ||
       isAutoMuted
     ) {
       return;
@@ -1975,7 +2015,7 @@ const OnlineDebateRoom = (): JSX.Element => {
     const canSpeakNow =
       isMyTurn &&
       debatePhase !== DebatePhase.Setup &&
-      debatePhase !== DebatePhase.Finished &&
+      !isTerminalPhase &&
       !isAutoMuted;
 
     if (!canSpeakNow || isManualRecording) {
@@ -2022,7 +2062,7 @@ const OnlineDebateRoom = (): JSX.Element => {
     const canStillSpeak =
       isMyTurn &&
       debatePhase !== DebatePhase.Setup &&
-      debatePhase !== DebatePhase.Finished &&
+      !isTerminalPhase &&
       !isAutoMuted;
 
     if (!canStillSpeak) {
@@ -2089,13 +2129,13 @@ const OnlineDebateRoom = (): JSX.Element => {
     }
   }, [debatePhase, localRole, logMessageHistory]);
 
-  // Reset submissionStartedRef whenever phase moves away from Finished.
+  // Reset submissionStartedRef whenever phase moves away from Finished/Conceded.
   useEffect(() => {
-    if (debatePhase !== DebatePhase.Finished) {
+    if (!isTerminalPhase) {
       submissionStartedRef.current = false;
       concededRef.current = false;
     }
-  }, [debatePhase]);
+  }, [isTerminalPhase]);
 
   // Handlers for user actions
   const handleTopicChange = (
@@ -2136,9 +2176,14 @@ const OnlineDebateRoom = (): JSX.Element => {
 
   // Manage setup popup visibility
   useEffect(() => {
+    if (debatePhase !== DebatePhase.Setup) {
+      setShowSetupPopup(false);
+      setCountdown(null);
+      return;
+    }
     if (localReady && peerReady && rolesAreOpposite) {
       setShowSetupPopup(false);
-      setCountdown(debatePhase === DebatePhase.Setup ? 3 : null);
+      setCountdown(3);
     } else {
       setShowSetupPopup(true);
       setCountdown(null);
@@ -2198,7 +2243,7 @@ const OnlineDebateRoom = (): JSX.Element => {
     ? "Recording & speech recognition active."
     : isMyTurn &&
       debatePhase !== DebatePhase.Setup &&
-      debatePhase !== DebatePhase.Finished &&
+      !isTerminalPhase &&
       !isAutoMuted
     ? "Click start when you're ready to speak."
     : isAutoMuted
@@ -2208,7 +2253,7 @@ const OnlineDebateRoom = (): JSX.Element => {
   const canStartSpeaking =
     isMyTurn &&
     debatePhase !== DebatePhase.Setup &&
-    debatePhase !== DebatePhase.Finished &&
+    !isTerminalPhase &&
     !isAutoMuted;
 
   if (!roomId) {
@@ -2265,7 +2310,7 @@ const OnlineDebateRoom = (): JSX.Element => {
               </span>
             )}</span>
           </p>
-          {debatePhase !== DebatePhase.Finished &&
+          {!isTerminalPhase &&
             debatePhase !== DebatePhase.Setup && (
               <div className="mt-2">
                 <Button
@@ -2590,7 +2635,7 @@ const OnlineDebateRoom = (): JSX.Element => {
         {/* Local User Section */}
         <div
           className={`relative w-full md:w-1/2 ${
-            isMyTurn && debatePhase !== DebatePhase.Finished
+            isMyTurn && !isTerminalPhase
               ? "animate-glow"
               : ""
           } bg-white border border-gray-200 shadow-md h-[350px] sm:h-[450px] md:h-[540px] flex flex-col`}
@@ -2661,7 +2706,7 @@ const OnlineDebateRoom = (): JSX.Element => {
         {/* Remote User Section */}
         <div
           className={`relative w-full md:w-1/2 ${
-            !isMyTurn && debatePhase !== DebatePhase.Finished
+            !isMyTurn && !isTerminalPhase
               ? "animate-glow"
               : ""
           } bg-white border border-gray-200 shadow-md h-[350px] sm:h-[450px] md:h-[540px] flex flex-col`}

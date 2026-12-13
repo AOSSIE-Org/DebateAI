@@ -211,28 +211,36 @@ func JoinRoomHandler(c *gin.Context) {
 			bson.M{
 				"status": bson.M{"$ne": "active"},
 				"$expr": bson.M{
-					"$lt": bson.A{bson.M{"$size": "$participants"}, 2},
+					"$lt": bson.A{
+						bson.M{"$size": bson.M{"$ifNull": bson.A{"$participants", bson.A{}}}},
+						2,
+					},
 				},
 			},
 		},
 	}
 	update := mongo.Pipeline{
 		bson.D{{Key: "$set", Value: bson.D{
-			{Key: "participants", Value: bson.D{{Key: "$cond", Value: bson.A{
-				bson.D{{Key: "$in", Value: bson.A{participant.ID, "$participants.id"}}},
-				bson.D{{Key: "$map", Value: bson.D{
-					{Key: "input", Value: "$participants"},
-					{Key: "as", Value: "existingParticipant"},
-					{Key: "in", Value: bson.D{{Key: "$cond", Value: bson.A{
-						bson.D{{Key: "$eq", Value: bson.A{"$$existingParticipant.id", participant.ID}}},
-						bson.D{{Key: "$literal", Value: participant}},
-						"$$existingParticipant",
-					}}}},
-				}}},
-				bson.D{{Key: "$concatArrays", Value: bson.A{
-					"$participants",
-					bson.A{bson.D{{Key: "$literal", Value: participant}}},
-				}}},
+			{Key: "participants", Value: bson.D{{Key: "$let", Value: bson.D{
+				{Key: "vars", Value: bson.D{
+					{Key: "currentParticipants", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$participants", bson.A{}}}}},
+				}},
+				{Key: "in", Value: bson.D{{Key: "$cond", Value: bson.A{
+					bson.D{{Key: "$in", Value: bson.A{participant.ID, "$$currentParticipants.id"}}},
+					bson.D{{Key: "$map", Value: bson.D{
+						{Key: "input", Value: "$$currentParticipants"},
+						{Key: "as", Value: "existingParticipant"},
+						{Key: "in", Value: bson.D{{Key: "$cond", Value: bson.A{
+							bson.D{{Key: "$eq", Value: bson.A{"$$existingParticipant.id", participant.ID}}},
+							bson.D{{Key: "$literal", Value: participant}},
+							"$$existingParticipant",
+						}}}},
+					}}},
+					bson.D{{Key: "$concatArrays", Value: bson.A{
+						"$$currentParticipants",
+						bson.A{bson.D{{Key: "$literal", Value: participant}}},
+					}}},
+				}}}},
 			}}}},
 		}}},
 	}

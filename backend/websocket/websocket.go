@@ -35,11 +35,16 @@ type Room struct {
 	Clients      map[*websocket.Conn]*Client
 	OwnerID      string
 	Phase        string
+	Topic        string
 	DebaterRoles map[string]string
 	Mutex        sync.Mutex
 }
 
-const setupPhase = "setup"
+const (
+	setupPhase    = "setup"
+	finishedPhase = "finished"
+	concededPhase = "conceded"
+)
 
 var debatePhaseOrder = []string{
 	"openingFor",
@@ -264,6 +269,7 @@ func buildParticipantsMessage(room *Room) map[string]interface{} {
 		"roomParticipants": participants,
 		"spectatorCount":   spectatorCount,
 		"phase":            phase,
+		"topic":            room.Topic,
 	}
 
 	return message
@@ -394,6 +400,11 @@ func WebsocketHandler(c *gin.Context) {
 		}
 	}
 
+	ownerID := persistedRoom.OwnerID
+	if ownerID == "" && len(persistedRoom.Participants) > 0 {
+		ownerID = persistedRoom.Participants[0].ID
+	}
+
 	roomsMutex.Lock()
 	if _, exists := rooms[roomID]; !exists {
 		initialPhase := persistedRoom.Phase
@@ -406,8 +417,9 @@ func WebsocketHandler(c *gin.Context) {
 		}
 		rooms[roomID] = &Room{
 			Clients:      make(map[*websocket.Conn]*Client),
-			OwnerID:      persistedRoom.OwnerID,
+			OwnerID:      ownerID,
 			Phase:        initialPhase,
+			Topic:        persistedRoom.Topic,
 			DebaterRoles: roles,
 		}
 	}
@@ -808,6 +820,15 @@ func handlePhaseChange(room *Room, conn *websocket.Conn, message Message, roomID
 		return
 	}
 
+	prevPhase := room.Phase
+	var prevRoles map[string]string
+	if room.DebaterRoles != nil {
+		prevRoles = make(map[string]string, len(room.DebaterRoles))
+		for uid, role := range room.DebaterRoles {
+			prevRoles[uid] = role
+		}
+	}
+
 	room.Phase = message.Phase
 	if currentPhase == setupPhase {
 		if room.DebaterRoles == nil {
@@ -823,6 +844,40 @@ func handlePhaseChange(room *Room, conn *websocket.Conn, message Message, roomID
 	for uid, role := range room.DebaterRoles {
 		rolesSnapshot[uid] = role
 	}
+	room.Mutex.Unlock()
+
+	// Persist authoritative debate phase/roles before mutating mute states or
+	// notifying clients so /submit-transcripts sees the updated state and a DB
+	// failure leaves clients in sync.
+	now := time.Now()
+	stateUpdate := bson.M{
+		"phase":     message.Phase,
+		"updatedAt": now,
+	}
+	if currentPhase == setupPhase {
+		stateUpdate["status"] = "active"
+		stateUpdate["debaterRoles"] = rolesSnapshot
+		stateUpdate["startedAt"] = now
+	} else if message.Phase == finishedPhase {
+		stateUpdate["status"] = finishedPhase
+		stateUpdate["debaterRoles"] = rolesSnapshot
+		stateUpdate["finishedAt"] = now
+	}
+	if err := persistRoomState(roomID, stateUpdate); err != nil {
+		room.Mutex.Lock()
+		if room.Phase == message.Phase {
+			room.Phase = prevPhase
+			room.DebaterRoles = prevRoles
+		}
+		room.Mutex.Unlock()
+		_ = sender.SafeWriteJSON(map[string]interface{}{
+			"type":   "phaseChangeRejected",
+			"reason": "failed to persist debate state, please try again",
+		})
+		return
+	}
+
+	room.Mutex.Lock()
 	currentTurn := debatePhaseRole(room.Phase)
 	muteUpdates := make([]muteUpdate, 0, len(room.Clients))
 	for _, client := range room.Clients {
@@ -845,24 +900,6 @@ func handlePhaseChange(room *Room, conn *websocket.Conn, message Message, roomID
 		})
 	}
 	room.Mutex.Unlock()
-
-	// Persist authoritative debate phase/roles before notifying clients so
-	// subsequent /submit-transcripts calls immediately see the updated state.
-	now := time.Now()
-	stateUpdate := bson.M{
-		"phase":     message.Phase,
-		"updatedAt": now,
-	}
-	if currentPhase == setupPhase {
-		stateUpdate["status"] = "active"
-		stateUpdate["debaterRoles"] = rolesSnapshot
-		stateUpdate["startedAt"] = now
-	} else if message.Phase == "finished" {
-		stateUpdate["status"] = "finished"
-		stateUpdate["debaterRoles"] = rolesSnapshot
-		stateUpdate["finishedAt"] = now
-	}
-	persistRoomState(roomID, stateUpdate)
 
 	for _, update := range muteUpdates {
 		if err := update.client.SafeWriteJSON(update.response); err != nil {
@@ -888,10 +925,17 @@ func handleTopicChange(room *Room, conn *websocket.Conn, message Message, roomID
 		return
 	}
 
-	persistRoomState(roomID, bson.M{
-		"topic":     strings.TrimSpace(message.Topic),
+	trimmedTopic := strings.TrimSpace(message.Topic)
+	if err := persistRoomState(roomID, bson.M{
+		"topic":     trimmedTopic,
 		"updatedAt": time.Now(),
-	})
+	}); err != nil {
+		return
+	}
+
+	room.Mutex.Lock()
+	room.Topic = trimmedTopic
+	room.Mutex.Unlock()
 
 	// Broadcast topic change to other clients
 	for _, r := range snapshotRecipients(room, conn) {
@@ -1043,44 +1087,67 @@ func getUserDetails(email string) (string, string, string, int, error) {
 	return user.ID.Hex(), user.DisplayName, user.AvatarURL, rating, nil
 }
 
-// handleConcede handles concede requests
+// handleConcede handles concede requests from active debaters.
 func handleConcede(room *Room, conn *websocket.Conn, message Message, client *Client, roomID string) {
-	// Broadcast concede message to all clients (including spectators)
-	broadcastMessage := Message{
-		Type:     "concede",
-		Room:     roomID,
-		Username: client.Username,
-		UserID:   client.UserID,
-		Content:  "User conceded the debate",
-	}
-
-	// Send to all clients
-	for _, r := range snapshotRecipients(room, nil) {
-		r.SafeWriteJSON(broadcastMessage)
-	}
-
-	// Find opponent and mark room as conceded so it cannot be re-judged via transcript submission
 	var opponent *Client
+	var sender *Client
+	var prevPhase string
+
 	room.Mutex.Lock()
-	room.Phase = "conceded"
+	var exists bool
+	sender, exists = room.Clients[conn]
+	if !exists || sender.IsSpectator {
+		room.Mutex.Unlock()
+		return
+	}
+	currentPhase := room.Phase
+	if currentPhase == "" || currentPhase == setupPhase || currentPhase == finishedPhase || currentPhase == concededPhase {
+		room.Mutex.Unlock()
+		return
+	}
+	prevPhase = currentPhase
+	room.Phase = concededPhase
 	for _, c := range room.Clients {
-		if !c.IsSpectator && c.UserID != client.UserID {
+		if !c.IsSpectator && c.UserID != sender.UserID {
 			opponent = c
 			break
 		}
 	}
 	room.Mutex.Unlock()
 
-	persistRoomState(roomID, bson.M{
-		"status":    "conceded",
-		"phase":     "conceded",
+	if err := persistRoomState(roomID, bson.M{
+		"status":    concededPhase,
+		"phase":     concededPhase,
 		"updatedAt": time.Now(),
-	})
+	}); err != nil {
+		room.Mutex.Lock()
+		if room.Phase == concededPhase {
+			room.Phase = prevPhase
+		}
+		room.Mutex.Unlock()
+		_ = sender.SafeWriteJSON(map[string]interface{}{
+			"type":   "concedeRejected",
+			"reason": "failed to persist concede state, please try again",
+		})
+		return
+	}
+
+	// Broadcast concede message to all clients (including spectators)
+	broadcastMessage := Message{
+		Type:     "concede",
+		Room:     roomID,
+		Username: sender.Username,
+		UserID:   sender.UserID,
+		Content:  "User conceded the debate",
+	}
+	for _, r := range snapshotRecipients(room, nil) {
+		r.SafeWriteJSON(broadcastMessage)
+	}
 
 	if opponent != nil {
 		// Update ratings
 		// User lost (0.0), Opponent won (1.0)
-		userID, _ := primitive.ObjectIDFromHex(client.UserID)
+		userID, _ := primitive.ObjectIDFromHex(sender.UserID)
 		opponentID, _ := primitive.ObjectIDFromHex(opponent.UserID)
 
 		_, _, err := services.UpdateRatings(userID, opponentID, 0.0, time.Now())
@@ -1090,13 +1157,15 @@ func handleConcede(room *Room, conn *websocket.Conn, message Message, client *Cl
 	}
 }
 
-func persistRoomState(roomID string, fields bson.M) {
+var persistRoomState = func(roomID string, fields bson.M) error {
 	if db.MongoDatabase == nil || roomID == "" || len(fields) == 0 {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := db.MongoDatabase.Collection("rooms").UpdateOne(ctx, bson.M{"_id": roomID}, bson.M{"$set": fields}); err != nil {
 		log.Printf("[ws] failed to persist room state for room=%s: %v", roomID, err)
+		return err
 	}
+	return nil
 }

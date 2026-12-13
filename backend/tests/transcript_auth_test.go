@@ -265,3 +265,165 @@ func TestSubmitTranscripts1v1AuthorizationAndRoomIntegrity(t *testing.T) {
 		t.Fatalf("opponent pending result status = %d, want 202, body = %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestJoinRoomHandlerCapacityLifecycleAndNullParticipants(t *testing.T) {
+	database := testkit.ConnectMongo(t)
+	router := newTranscriptTestRouter()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	user1ID := primitive.NewObjectID()
+	user2ID := primitive.NewObjectID()
+	user3ID := primitive.NewObjectID()
+	if _, err := database.Collection("users").InsertMany(ctx, []any{
+		models.User{ID: user1ID, Email: "join1@example.com", DisplayName: "Join1", IsVerified: true, Rating: 1200},
+		models.User{ID: user2ID, Email: "join2@example.com", DisplayName: "Join2", IsVerified: true, Rating: 1200},
+		models.User{ID: user3ID, Email: "join3@example.com", DisplayName: "Join3", IsVerified: true, Rating: 1200},
+	}); err != nil {
+		t.Fatalf("seed users: %v", err)
+	}
+
+	if _, err := database.Collection("rooms").InsertMany(ctx, []any{
+		bson.M{"_id": "join-null", "type": "public", "participants": nil},
+		bson.M{"_id": "join-missing", "type": "public"},
+		bson.M{"_id": "join-active", "type": "public", "status": "active", "participants": []bson.M{{"id": user1ID.Hex()}}},
+		bson.M{"_id": "join-finished", "type": "public", "status": "finished", "participants": []bson.M{{"id": user1ID.Hex()}, {"id": user2ID.Hex()}}},
+		bson.M{"_id": "join-conceded", "type": "public", "status": "conceded", "participants": []bson.M{{"id": user1ID.Hex()}, {"id": user2ID.Hex()}}},
+	}); err != nil {
+		t.Fatalf("seed rooms: %v", err)
+	}
+
+	u1Headers := map[string]string{"Authorization": "Bearer " + signSubjectToken(t, "join1@example.com", time.Now().Add(time.Hour))}
+	u2Headers := map[string]string{"Authorization": "Bearer " + signSubjectToken(t, "join2@example.com", time.Now().Add(time.Hour))}
+	u3Headers := map[string]string{"Authorization": "Bearer " + signSubjectToken(t, "join3@example.com", time.Now().Add(time.Hour))}
+
+	// Rooms with participants: null or missing participants field allow up to 2 participants safely.
+	for _, rid := range []string{"join-null", "join-missing"} {
+		rec := perform(router, http.MethodPost, "/rooms/"+rid+"/join", nil, u1Headers)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("join %s u1 status = %d, want 200, body = %s", rid, rec.Code, rec.Body.String())
+		}
+		rec = perform(router, http.MethodPost, "/rooms/"+rid+"/join", nil, u2Headers)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("join %s u2 status = %d, want 200, body = %s", rid, rec.Code, rec.Body.String())
+		}
+		rec = perform(router, http.MethodPost, "/rooms/"+rid+"/join", nil, u3Headers)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("join %s u3 (over capacity) status = %d, want 409, body = %s", rid, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Active, finished, and conceded rooms reject new participants with 409 Conflict.
+	for _, rid := range []string{"join-active", "join-finished", "join-conceded"} {
+		rec := perform(router, http.MethodPost, "/rooms/"+rid+"/join", nil, u3Headers)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("join %s status = %d, want 409, body = %s", rid, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestGetDebateResultHandlerAuthorizationAndRatingSummary(t *testing.T) {
+	database := testkit.ConnectMongo(t)
+	router := newTranscriptTestRouter()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	forID := primitive.NewObjectID()
+	againstID := primitive.NewObjectID()
+	teamMemberID := primitive.NewObjectID()
+	outsiderID := primitive.NewObjectID()
+
+	if _, err := database.Collection("users").InsertMany(ctx, []any{
+		models.User{ID: forID, Email: "res-for@example.com", DisplayName: "ResFor", IsVerified: true},
+		models.User{ID: againstID, Email: "res-against@example.com", DisplayName: "ResAgainst", IsVerified: true},
+		models.User{ID: teamMemberID, Email: "res-team@example.com", DisplayName: "ResTeam", IsVerified: true},
+		models.User{ID: outsiderID, Email: "res-outsider@example.com", DisplayName: "ResOutsider", IsVerified: true},
+	}); err != nil {
+		t.Fatalf("seed users: %v", err)
+	}
+
+	// 1v1 room with persisted result and ratingSummary
+	if _, err := database.Collection("rooms").InsertOne(ctx, bson.M{
+		"_id":     "res-room-1",
+		"type":    "public",
+		"ownerId": forID.Hex(),
+		"status":  "finished",
+		"phase":   "finished",
+		"participants": []bson.M{
+			{"id": forID.Hex(), "email": "res-for@example.com"},
+			{"id": againstID.Hex(), "email": "res-against@example.com"},
+		},
+	}); err != nil {
+		t.Fatalf("insert room: %v", err)
+	}
+
+	teamDebateID := primitive.NewObjectID()
+	if _, err := database.Collection("team_debates").InsertOne(ctx, models.TeamDebate{
+		ID:          teamDebateID,
+		Topic:       "Team Topic",
+		Team1Stance: "for",
+		Team2Stance: "against",
+		Team1Members: []models.TeamMember{
+			{UserID: teamMemberID, Email: "res-team@example.com"},
+		},
+		Team2Members: []models.TeamMember{
+			{UserID: againstID, Email: "res-against@example.com"},
+		},
+	}); err != nil {
+		t.Fatalf("insert team debate: %v", err)
+	}
+
+	if _, err := database.Collection("debate_results").InsertMany(ctx, []any{
+		models.DebateResult{
+			RoomID: "res-room-1",
+			Result: `{"verdict":{"winner":"For"}}`,
+			RatingSummary: map[string]interface{}{
+				"for":     map[string]interface{}{"rating": 1225.0, "change": 25.0},
+				"against": map[string]interface{}{"rating": 1175.0, "change": -25.0},
+			},
+			CreatedAt: time.Now(),
+		},
+		models.DebateResult{
+			RoomID:    teamDebateID.Hex(),
+			Result:    `{"verdict":{"winner":"For"}}`,
+			CreatedAt: time.Now(),
+		},
+	}); err != nil {
+		t.Fatalf("insert debate results: %v", err)
+	}
+
+	forHeaders := map[string]string{"Authorization": "Bearer " + signSubjectToken(t, "res-for@example.com", time.Now().Add(time.Hour))}
+	teamHeaders := map[string]string{"Authorization": "Bearer " + signSubjectToken(t, "res-team@example.com", time.Now().Add(time.Hour))}
+	outsiderHeaders := map[string]string{"Authorization": "Bearer " + signSubjectToken(t, "res-outsider@example.com", time.Now().Add(time.Hour))}
+
+	// Authorized 1v1 participant receives 200 OK with ratingSummary
+	rec := perform(router, http.MethodGet, "/debate-results/res-room-1", nil, forHeaders)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("1v1 participant status = %d, want 200, body = %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	if body["message"] != "Debate judged" {
+		t.Fatalf("message = %v, want Debate judged", body["message"])
+	}
+	if _, ok := body["ratingSummary"].(map[string]any); !ok {
+		t.Fatalf("expected ratingSummary in 200 response, got %#v", body)
+	}
+
+	// Unauthorized user is rejected for both 1v1 and team debates
+	rec = perform(router, http.MethodGet, "/debate-results/res-room-1", nil, outsiderHeaders)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("1v1 outsider status = %d, want 403, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = perform(router, http.MethodGet, "/debate-results/"+teamDebateID.Hex(), nil, outsiderHeaders)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("team outsider status = %d, want 403, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// Authorized team debate participant receives 200 OK
+	rec = perform(router, http.MethodGet, "/debate-results/"+teamDebateID.Hex(), nil, teamHeaders)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("team participant status = %d, want 200, body = %s", rec.Code, rec.Body.String())
+	}
+}

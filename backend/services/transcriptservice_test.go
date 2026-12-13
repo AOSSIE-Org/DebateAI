@@ -1,11 +1,13 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
+	"arguehub/db"
 	"arguehub/models"
 )
 
@@ -246,4 +248,19 @@ func TestValidate1v1Submission(t *testing.T) {
 			t.Fatalf("empty transcripts err = %v, want ErrInvalidSubmission", err)
 		}
 	})
+}
+
+func TestSubmitTranscriptsNilDatabaseReturnsError(t *testing.T) {
+	prevDB := db.MongoDatabase
+	db.MongoDatabase = nil
+	t.Cleanup(func() { db.MongoDatabase = prevDB })
+
+	_, err := SubmitTranscripts("123456", "for", "for@example.com", map[string]string{"openingFor": "test"}, "", "", "", nil)
+	if err == nil || !strings.Contains(err.Error(), "database is not initialized") {
+		t.Fatalf("SubmitTranscripts() err = %v, want database is not initialized", err)
+	}
+
+	if err := AuthorizeDebateResultAccess(context.Background(), "123456", "for@example.com"); err == nil || !strings.Contains(err.Error(), "database is not initialized") {
+		t.Fatalf("AuthorizeDebateResultAccess() err = %v, want database is not initialized", err)
+	}
 }
