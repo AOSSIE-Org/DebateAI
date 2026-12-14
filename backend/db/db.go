@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -84,11 +85,22 @@ func SaveDebateVsBot(debate models.DebateVsBot) error {
 	return nil
 }
 
-func UpdateDebateVsBotOutcome(userId, outcome string) error {
-	filter := bson.M{"userId": userId}
+func UpdateDebateVsBotOutcome(email, outcome string) error {
+	if DebateVsBotCollection == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return fmt.Errorf("email is required")
+	}
+	filter := bson.M{"email": email}
 	update := bson.M{"$set": bson.M{"outcome": outcome}}
-	_, err := DebateVsBotCollection.UpdateOne(context.Background(), filter, update, nil)
-	if err != nil {
+	opts := options.FindOneAndUpdate().SetSort(bson.D{{Key: "createdAt", Value: -1}})
+	res := DebateVsBotCollection.FindOneAndUpdate(context.Background(), filter, update, opts)
+	if err := res.Err(); err != nil {
+		if err == mongo.ErrNoDocuments {
+			return fmt.Errorf("no debate found for user: %s", email)
+		}
 		return err
 	}
 	return nil

@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 type DebateRequest struct {
@@ -34,7 +35,8 @@ type PhaseTiming struct {
 }
 
 type JudgeRequest struct {
-	History []models.Message `json:"history" binding:"required"`
+	DebateId string           `json:"debateId,omitempty"`
+	History  []models.Message `json:"history" binding:"required"`
 }
 
 type DebateResponse struct {
@@ -177,17 +179,32 @@ func SendDebateMessage(c *gin.Context) {
 	c.JSON(200, response)
 }
 
-func JudgeDebate(c *gin.Context) {
+func resolveAuthenticatedEmail(c *gin.Context) (string, bool) {
+	if email := strings.TrimSpace(c.GetString("email")); email != "" {
+		return email, true
+	}
 	token := c.GetHeader("Authorization")
 	if token == "" {
 		c.JSON(401, gin.H{"error": "Authorization token required"})
+		return "", false
+	}
+	token = strings.TrimPrefix(token, "Bearer ")
+	valid, email, err := utils.ValidateTokenAndFetchEmail("./config/config.prod.yml", token, c)
+	if err != nil || !valid || strings.TrimSpace(email) == "" {
+		c.JSON(401, gin.H{"error": "Invalid or expired token"})
+		return "", false
+	}
+	return strings.TrimSpace(email), true
+}
+
+func JudgeDebate(c *gin.Context) {
+	email, ok := resolveAuthenticatedEmail(c)
+	if !ok {
 		return
 	}
 
-	token = strings.TrimPrefix(token, "Bearer ")
-	valid, email, err := utils.ValidateTokenAndFetchEmail("./config/config.prod.yml", token, c)
-	if err != nil || !valid {
-		c.JSON(401, gin.H{"error": "Invalid or expired token"})
+	if db.MongoDatabase == nil || db.DebateVsBotCollection == nil {
+		c.JSON(500, gin.H{"error": "Database not initialized"})
 		return
 	}
 
@@ -203,22 +220,76 @@ func JudgeDebate(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "Invalid request payload: " + err.Error()})
 		return
 	}
+	if len(req.History) == 0 {
+		c.JSON(400, gin.H{"error": "Debate history cannot be empty"})
+		return
+	}
+
+	var latestDebate *models.DebateVsBot
+	if strings.TrimSpace(req.DebateId) != "" {
+		objID, err := primitive.ObjectIDFromHex(strings.TrimSpace(req.DebateId))
+		if err != nil {
+			c.JSON(400, gin.H{"error": "Invalid debate ID"})
+			return
+		}
+		var targeted models.DebateVsBot
+		if err := db.DebateVsBotCollection.FindOne(context.Background(), bson.M{"_id": objID}).Decode(&targeted); err != nil {
+			if err == mongo.ErrNoDocuments {
+				c.JSON(404, gin.H{"error": "Debate not found"})
+				return
+			}
+			c.JSON(500, gin.H{"error": "Failed to fetch debate"})
+			return
+		}
+		if !strings.EqualFold(strings.TrimSpace(targeted.Email), email) {
+			c.JSON(403, gin.H{"error": "You are not authorized to judge this debate"})
+			return
+		}
+		if strings.TrimSpace(targeted.Outcome) != "" {
+			c.JSON(409, gin.H{"error": "Debate has already been completed or conceded"})
+			return
+		}
+		latestDebate = &targeted
+	} else {
+		found, err := db.GetLatestDebateVsBot(email)
+		if err == nil && found != nil {
+			if strings.TrimSpace(found.Outcome) != "" {
+				c.JSON(409, gin.H{"error": "Debate has already been completed or conceded"})
+				return
+			}
+			latestDebate = found
+		} else {
+			latestDebate = &models.DebateVsBot{
+				Topic:   "Debate vs Bot",
+				BotName: "AI Bot",
+			}
+		}
+	}
 
 	// Judge the debate
 	result := services.JudgeDebate(req.History)
 
-	// Update debate outcome
-	if err := db.UpdateDebateVsBotOutcome(email, result); err != nil {
-	}
-
-	// Get the latest debate information to extract proper details
-	latestDebate, err := db.GetLatestDebateVsBot(email)
-	if err != nil {
-		// Use defaults if we can't get the debate info
-		latestDebate = &models.DebateVsBot{
-			Topic:   "Debate vs Bot",
-			BotName: "AI Bot",
+	// Persist outcome atomically on the debate record if one exists.
+	if !latestDebate.ID.IsZero() {
+		claimFilter := bson.M{
+			"_id":   latestDebate.ID,
+			"email": latestDebate.Email,
+			"$or": bson.A{
+				bson.M{"outcome": bson.M{"$exists": false}},
+				bson.M{"outcome": ""},
+			},
 		}
+		claimRes, err := db.DebateVsBotCollection.UpdateOne(context.Background(), claimFilter, bson.M{"$set": bson.M{"outcome": result}})
+		if err != nil {
+			c.JSON(500, gin.H{"error": "Failed to persist debate outcome"})
+			return
+		}
+		if claimRes.MatchedCount == 0 {
+			c.JSON(409, gin.H{"error": "Debate has already been completed or conceded"})
+			return
+		}
+	} else if err := db.UpdateDebateVsBotOutcome(email, result); err != nil {
+		log.Printf("Note: could not update latest bot debate outcome for %s: %v", email, err)
 	}
 
 	// Determine result from judge's response
@@ -527,16 +598,13 @@ type ConcedeRequest struct {
 }
 
 func ConcedeDebate(c *gin.Context) {
-	token := c.GetHeader("Authorization")
-	if token == "" {
-		c.JSON(401, gin.H{"error": "Authorization token required"})
+	email, ok := resolveAuthenticatedEmail(c)
+	if !ok {
 		return
 	}
 
-	token = strings.TrimPrefix(token, "Bearer ")
-	valid, email, err := utils.ValidateTokenAndFetchEmail("./config/config.prod.yml", token, c)
-	if err != nil || !valid {
-		c.JSON(401, gin.H{"error": "Invalid or expired token"})
+	if db.MongoDatabase == nil || db.DebateVsBotCollection == nil {
+		c.JSON(500, gin.H{"error": "Database not initialized"})
 		return
 	}
 
@@ -552,21 +620,46 @@ func ConcedeDebate(c *gin.Context) {
 		return
 	}
 
-	// Fetch the debate to get details
+	// Fetch the debate and verify ownership before allowing concession
 	var debate models.DebateVsBot
 	err = db.DebateVsBotCollection.FindOne(context.Background(), bson.M{"_id": objID}).Decode(&debate)
 	if err != nil {
-		c.JSON(404, gin.H{"error": "Debate not found"})
+		if err == mongo.ErrNoDocuments {
+			c.JSON(404, gin.H{"error": "Debate not found"})
+			return
+		}
+		c.JSON(500, gin.H{"error": "Failed to fetch debate"})
 		return
 	}
 
-	// Update debate outcome
-	filter := bson.M{"_id": objID}
+	if !strings.EqualFold(strings.TrimSpace(debate.Email), email) {
+		c.JSON(403, gin.H{"error": "You are not authorized to concede this debate"})
+		return
+	}
+
+	if strings.TrimSpace(debate.Outcome) != "" {
+		c.JSON(409, gin.H{"error": "Debate has already been completed or conceded"})
+		return
+	}
+
+	// Atomically claim the concession transition so concurrent/repeated calls cannot farm points
+	filter := bson.M{
+		"_id":   objID,
+		"email": debate.Email,
+		"$or": bson.A{
+			bson.M{"outcome": bson.M{"$exists": false}},
+			bson.M{"outcome": ""},
+		},
+	}
 	update := bson.M{"$set": bson.M{"outcome": "User conceded"}}
 
-	_, err = db.DebateVsBotCollection.UpdateOne(context.Background(), filter, update)
+	res, err := db.DebateVsBotCollection.UpdateOne(context.Background(), filter, update)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Failed to update debate: " + err.Error()})
+		return
+	}
+	if res.MatchedCount == 0 {
+		c.JSON(409, gin.H{"error": "Debate has already been completed or conceded"})
 		return
 	}
 
