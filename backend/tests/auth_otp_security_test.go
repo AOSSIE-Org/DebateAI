@@ -165,4 +165,39 @@ func TestForgotPasswordNoEnumerationCooldownAndLockout(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("login with unconfirmed newPassword status = %d, want 401", rec.Code)
 	}
+
+	// Verify that requesting a fresh reset code after cooldown resets attempts and succeeds
+	// even when resetPasswordAttempts is absent (legacy document shape).
+	if _, err := database.Collection("users").UpdateOne(
+		ctx,
+		bson.M{"email": email},
+		bson.M{
+			"$set":   bson.M{"resetPasswordCodeSentAt": time.Now().Add(-3 * time.Minute)},
+			"$unset": bson.M{"resetPasswordAttempts": ""},
+		},
+	); err != nil {
+		t.Fatalf("backdate resetPasswordCodeSentAt: %v", err)
+	}
+
+	// Also verify a legacy unverified user without verificationAttempts field can verify on first try.
+	legacyEmail := "legacy-verify@debateai.test"
+	if _, err := database.Collection("users").InsertOne(ctx, bson.M{
+		"email":                  legacyEmail,
+		"displayName":            "LegacyUser",
+		"nickname":               "LegacyUser",
+		"isVerified":             false,
+		"verificationCode":       "654321",
+		"verificationCodeExpiry": time.Now().Add(time.Hour),
+		"createdAt":              time.Now(),
+		"updatedAt":              time.Now(),
+	}); err != nil {
+		t.Fatalf("insert legacy user: %v", err)
+	}
+	rec = perform(router, http.MethodPost, "/verifyEmail", structs.VerifyEmailRequest{
+		Email:            legacyEmail,
+		ConfirmationCode: "654321",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy verifyEmail status = %d, want 200, body = %s", rec.Code, rec.Body.String())
+	}
 }

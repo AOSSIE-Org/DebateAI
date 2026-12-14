@@ -2,15 +2,18 @@ package controllers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"arguehub/db"
 	"arguehub/internal/testkit"
 
 	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/bson"
 )
 
 func TestConstantTimeCodeMatch(t *testing.T) {
@@ -72,5 +75,47 @@ func TestOTPEndpointsFailClosedWithoutDatabase(t *testing.T) {
 				t.Fatalf("%s status = %d, want 500, body = %s", tc.path, rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestVerifyForgotPasswordSucceedsWhenAttemptsMissingOrZero(t *testing.T) {
+	t.Setenv("CONFIG_PATH", testkit.ConfigPath())
+	t.Setenv("JWT_SECRET", testkit.JWTSecret)
+
+	database := testkit.ConnectMongo(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	email := "legacy-reset@debateai.test"
+	hashed := hashResetCode("246810", testkit.JWTSecret)
+	if _, err := database.Collection("users").InsertOne(ctx, bson.M{
+		"email":                   email,
+		"displayName":             "LegacyReset",
+		"nickname":                "LegacyReset",
+		"isVerified":              true,
+		"resetPasswordCode":       hashed,
+		"resetPasswordCodeExpiry": time.Now().Add(10 * time.Minute),
+		"createdAt":               time.Now(),
+		"updatedAt":               time.Now(),
+	}); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/confirmForgotPassword", VerifyForgotPassword)
+
+	payload, _ := json.Marshal(map[string]any{
+		"email":       email,
+		"code":        "246810",
+		"newPassword": "NewPassword123!",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/confirmForgotPassword", bytes.NewBuffer(payload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("confirmForgotPassword status = %d, want 200, body = %s", rec.Code, rec.Body.String())
 	}
 }

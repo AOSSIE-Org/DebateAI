@@ -300,9 +300,12 @@ func VerifyEmail(ctx *gin.Context) {
 		},
 	}
 	result, err := usersCol.UpdateOne(dbCtx, bson.M{
-		"email":                request.Email,
-		"verificationCode":     user.VerificationCode,
-		"verificationAttempts": bson.M{"$lt": maxOTPVerifyAttempts},
+		"email":            request.Email,
+		"verificationCode": user.VerificationCode,
+		"$or": []bson.M{
+			{"verificationAttempts": bson.M{"$exists": false}},
+			{"verificationAttempts": bson.M{"$lt": maxOTPVerifyAttempts}},
+		},
 	}, update)
 	if err != nil {
 		ctx.JSON(500, gin.H{"error": "Failed to verify email", "message": err.Error()})
@@ -629,7 +632,10 @@ func VerifyForgotPassword(ctx *gin.Context) {
 			"email":                   request.Email,
 			"resetPasswordCode":       hashedCode,
 			"resetPasswordCodeExpiry": bson.M{"$gt": now},
-			"resetPasswordAttempts":   bson.M{"$lt": maxOTPVerifyAttempts},
+			"$or": []bson.M{
+				{"resetPasswordAttempts": bson.M{"$exists": false}},
+				{"resetPasswordAttempts": bson.M{"$lt": maxOTPVerifyAttempts}},
+			},
 		},
 		update,
 	)
