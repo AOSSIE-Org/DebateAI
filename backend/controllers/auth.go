@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log"
@@ -23,8 +24,14 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/api/idtoken"
+)
+
+const (
+	maxOTPVerifyAttempts = 5
+	otpResendCooldown    = 2 * time.Minute
 )
 
 type GoogleLoginRequest struct {
@@ -187,6 +194,7 @@ func SignUp(ctx *gin.Context) {
 		VerificationCode:       verificationCode,
 		VerificationCodeExpiry: now.Add(24 * time.Hour),
 		VerificationCodeSentAt: now,
+		VerificationAttempts:   0,
 		Score:                  0,
 		Badges:                 []string{},
 		CurrentStreak:          0,
@@ -228,16 +236,29 @@ func VerifyEmail(ctx *gin.Context) {
 		return
 	}
 	request.Email = strings.ToLower(strings.TrimSpace(request.Email))
+	submittedCode := strings.TrimSpace(request.ConfirmationCode)
+
+	if db.MongoDatabase == nil {
+		ctx.JSON(500, gin.H{"error": "Database not initialized"})
+		return
+	}
 
 	dbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	usersCol := db.MongoDatabase.Collection("users")
+
 	var user models.User
-	err := db.MongoDatabase.Collection("users").FindOne(dbCtx, bson.M{
-		"email":            request.Email,
-		"verificationCode": request.ConfirmationCode,
-	}).Decode(&user)
+	err := usersCol.FindOne(dbCtx, bson.M{"email": request.Email}).Decode(&user)
 	if err != nil {
 		ctx.JSON(400, gin.H{"error": "Invalid email or verification code"})
+		return
+	}
+	if user.IsVerified {
+		ctx.JSON(400, gin.H{"error": "Invalid email or verification code"})
+		return
+	}
+	if user.VerificationCode == "" || user.VerificationAttempts >= maxOTPVerifyAttempts {
+		ctx.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many failed verification attempts. Please request a new verification code."})
 		return
 	}
 
@@ -248,29 +269,53 @@ func VerifyEmail(ctx *gin.Context) {
 		// still-valid codes aren't wrongly rejected.
 		expiry = user.CreatedAt.Add(24 * time.Hour)
 	}
-	if time.Now().After(expiry) {
+	now := time.Now()
+	if now.After(expiry) {
 		ctx.JSON(400, gin.H{"error": "Verification code expired. Please request a new one."})
 		return
 	}
 
-	now := time.Now()
+	if !constantTimeCodeMatch(user.VerificationCode, submittedCode) {
+		locked, recErr := recordFailedOTPAttempt(dbCtx, usersCol, request.Email, "verificationAttempts", "verificationCode", "verificationCodeExpiry")
+		if recErr != nil {
+			ctx.JSON(500, gin.H{"error": "Failed to verify email"})
+			return
+		}
+		if locked {
+			ctx.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many failed verification attempts. Please request a new verification code."})
+			return
+		}
+		ctx.JSON(400, gin.H{"error": "Invalid email or verification code"})
+		return
+	}
+
 	update := bson.M{
 		"$set": bson.M{
 			"isVerified":             true,
 			"verificationCode":       "",
 			"verificationCodeExpiry": time.Time{},
 			"verificationCodeSentAt": time.Time{},
+			"verificationAttempts":   0,
 			"updatedAt":              now,
 		},
 	}
-	_, err = db.MongoDatabase.Collection("users").UpdateOne(dbCtx, bson.M{"email": request.Email}, update)
+	result, err := usersCol.UpdateOne(dbCtx, bson.M{
+		"email":                request.Email,
+		"verificationCode":     user.VerificationCode,
+		"verificationAttempts": bson.M{"$lt": maxOTPVerifyAttempts},
+	}, update)
 	if err != nil {
 		ctx.JSON(500, gin.H{"error": "Failed to verify email", "message": err.Error()})
+		return
+	}
+	if result.MatchedCount == 0 {
+		ctx.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many failed verification attempts. Please request a new verification code."})
 		return
 	}
 
 	user.IsVerified = true
 	user.VerificationCode = ""
+	user.VerificationAttempts = 0
 	user.UpdatedAt = now
 
 	token, err := generateJWT(user.Email, cfg.JWT.Secret, cfg.JWT.Expiry)
@@ -427,38 +472,83 @@ func ForgotPassword(ctx *gin.Context) {
 	}
 	request.Email = strings.ToLower(strings.TrimSpace(request.Email))
 
-	dbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var user models.User
-	err := db.MongoDatabase.Collection("users").FindOne(dbCtx, bson.M{"email": request.Email}).Decode(&user)
-	if err != nil {
-		ctx.JSON(400, gin.H{"error": "User not found"})
+	const genericResetMessage = "If an account exists for this email, a password reset code has been sent."
+
+	if db.MongoDatabase == nil {
+		ctx.JSON(500, gin.H{"error": "Database not initialized"})
 		return
 	}
 
-	resetCode := utils.GenerateRandomCode(6)
+	dbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	usersCol := db.MongoDatabase.Collection("users")
 
-	now := time.Now()
-	update := bson.M{
-		"$set": bson.M{
-			"resetPasswordCode":       hashResetCode(resetCode, cfg.JWT.Secret),
-			"resetPasswordCodeExpiry": now.Add(15 * time.Minute),
-			"updatedAt":               now,
-		},
-	}
-	_, err = db.MongoDatabase.Collection("users").UpdateOne(dbCtx, bson.M{"email": request.Email}, update)
+	var user models.User
+	err := usersCol.FindOne(dbCtx, bson.M{"email": request.Email}).Decode(&user)
 	if err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			// Avoid leaking whether an account exists for the requested email.
+			ctx.JSON(200, gin.H{"message": genericResetMessage})
+			return
+		}
 		ctx.JSON(500, gin.H{"error": "Failed to initiate password reset", "message": err.Error()})
 		return
 	}
 
+	now := time.Now()
+	prevUser, retryWait, ok, claimErr := claimOTPSendSlot(dbCtx, usersCol, request.Email, "resetPasswordCodeSentAt", now)
+	if claimErr != nil {
+		ctx.JSON(500, gin.H{"error": "Failed to initiate password reset", "message": claimErr.Error()})
+		return
+	}
+	if !ok {
+		ctx.JSON(http.StatusTooManyRequests, gin.H{
+			"error":             "Please wait before requesting another reset code",
+			"retryAfterSeconds": int(retryWait.Seconds()),
+		})
+		return
+	}
+
+	resetCode := utils.GenerateRandomCode(6)
+	hashedCode := hashResetCode(resetCode, cfg.JWT.Secret)
+
 	err = utils.SendPasswordResetEmail(request.Email, resetCode)
+
+	postCtx, postCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer postCancel()
+
 	if err != nil {
+		revertFilter := bson.M{"email": request.Email, "resetPasswordCodeSentAt": now}
+		revertUpdate := bson.M{"$set": bson.M{"resetPasswordCodeSentAt": prevUser.ResetPasswordCodeSentAt}}
+		usersCol.UpdateOne(postCtx, revertFilter, revertUpdate)
+
 		ctx.JSON(500, gin.H{"error": "Failed to send reset email", "message": err.Error()})
 		return
 	}
 
-	ctx.JSON(200, gin.H{"message": "Password reset initiated. Check your email for further instructions."})
+	codeUpdate := bson.M{
+		"$set": bson.M{
+			"resetPasswordCode":       hashedCode,
+			"resetPasswordCodeExpiry": now.Add(15 * time.Minute),
+			"resetPasswordAttempts":   0,
+			"updatedAt":               time.Now(),
+		},
+	}
+	result, err := usersCol.UpdateOne(
+		postCtx,
+		bson.M{"email": request.Email, "resetPasswordCodeSentAt": now},
+		codeUpdate,
+	)
+	if err != nil {
+		ctx.JSON(500, gin.H{"error": "Failed to initiate password reset", "message": err.Error()})
+		return
+	}
+	if result.MatchedCount == 0 {
+		ctx.JSON(200, gin.H{"message": genericResetMessage})
+		return
+	}
+
+	ctx.JSON(200, gin.H{"message": genericResetMessage})
 }
 
 func VerifyForgotPassword(ctx *gin.Context) {
@@ -473,19 +563,47 @@ func VerifyForgotPassword(ctx *gin.Context) {
 		return
 	}
 	request.Email = strings.ToLower(strings.TrimSpace(request.Email))
+	submittedCode := strings.TrimSpace(request.Code)
+
+	if db.MongoDatabase == nil {
+		ctx.JSON(500, gin.H{"error": "Database not initialized"})
+		return
+	}
 
 	dbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	usersCol := db.MongoDatabase.Collection("users")
+
 	var user models.User
-	hashedCode := hashResetCode(request.Code, cfg.JWT.Secret)
-	err := db.MongoDatabase.Collection("users").FindOne(dbCtx, bson.M{"email": request.Email, "resetPasswordCode": hashedCode}).Decode(&user)
+	err := usersCol.FindOne(dbCtx, bson.M{"email": request.Email}).Decode(&user)
 	if err != nil {
 		ctx.JSON(400, gin.H{"error": "Invalid email or reset code"})
 		return
 	}
 
-	if user.ResetPasswordCodeExpiry.IsZero() || time.Now().After(user.ResetPasswordCodeExpiry) {
+	if user.ResetPasswordCode == "" || user.ResetPasswordAttempts >= maxOTPVerifyAttempts {
+		ctx.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many failed reset attempts. Please request a new reset code."})
+		return
+	}
+
+	now := time.Now()
+	if user.ResetPasswordCodeExpiry.IsZero() || now.After(user.ResetPasswordCodeExpiry) {
 		ctx.JSON(400, gin.H{"error": "Reset code has expired. Please request a new one."})
+		return
+	}
+
+	hashedCode := hashResetCode(submittedCode, cfg.JWT.Secret)
+	if !constantTimeCodeMatch(user.ResetPasswordCode, hashedCode) {
+		locked, recErr := recordFailedOTPAttempt(dbCtx, usersCol, request.Email, "resetPasswordAttempts", "resetPasswordCode", "resetPasswordCodeExpiry")
+		if recErr != nil {
+			ctx.JSON(500, gin.H{"error": "Failed to verify reset code"})
+			return
+		}
+		if locked {
+			ctx.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many failed reset attempts. Please request a new reset code."})
+			return
+		}
+		ctx.JSON(400, gin.H{"error": "Invalid email or reset code"})
 		return
 	}
 
@@ -495,21 +613,23 @@ func VerifyForgotPassword(ctx *gin.Context) {
 		return
 	}
 
-	now := time.Now()
 	update := bson.M{
 		"$set": bson.M{
 			"password":                string(hashedPassword),
 			"resetPasswordCode":       "",
 			"resetPasswordCodeExpiry": time.Time{},
+			"resetPasswordCodeSentAt": time.Time{},
+			"resetPasswordAttempts":   0,
 			"updatedAt":               now,
 		},
 	}
-	result, err := db.MongoDatabase.Collection("users").UpdateOne(
+	result, err := usersCol.UpdateOne(
 		dbCtx,
 		bson.M{
 			"email":                   request.Email,
 			"resetPasswordCode":       hashedCode,
 			"resetPasswordCodeExpiry": bson.M{"$gt": now},
+			"resetPasswordAttempts":   bson.M{"$lt": maxOTPVerifyAttempts},
 		},
 		update,
 	)
@@ -654,11 +774,17 @@ func ResendVerification(ctx *gin.Context) {
 
 	const genericMessage = "If an account exists for this email and is not yet verified, a new verification code has been sent."
 
+	if db.MongoDatabase == nil {
+		ctx.JSON(500, gin.H{"error": "Database not initialized"})
+		return
+	}
+
 	dbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	usersCol := db.MongoDatabase.Collection("users")
 
 	var user models.User
-	err := db.MongoDatabase.Collection("users").FindOne(dbCtx, bson.M{"email": request.Email}).Decode(&user)
+	err := usersCol.FindOne(dbCtx, bson.M{"email": request.Email}).Decode(&user)
 	if err != nil {
 		// Don't reveal whether the account exists.
 		ctx.JSON(200, gin.H{"message": genericMessage})
@@ -671,39 +797,17 @@ func ResendVerification(ctx *gin.Context) {
 		return
 	}
 
-	const resendCooldown = 2 * time.Minute
 	now := time.Now()
-	cooldownThreshold := now.Add(-resendCooldown)
-
-	claimFilter := bson.M{
-		"email": request.Email,
-		"$or": []bson.M{
-			{"verificationCodeSentAt": bson.M{"$exists": false}},
-			{"verificationCodeSentAt": time.Time{}},
-			{"verificationCodeSentAt": bson.M{"$lte": cooldownThreshold}},
-		},
+	prevUser, wait, ok, claimErr := claimOTPSendSlot(dbCtx, usersCol, request.Email, "verificationCodeSentAt", now)
+	if claimErr != nil {
+		ctx.JSON(500, gin.H{"error": "Failed to resend code", "message": claimErr.Error()})
+		return
 	}
-	claimUpdate := bson.M{"$set": bson.M{"verificationCodeSentAt": now, "updatedAt": now}}
-
-	var prevUser models.User
-	claimResult := db.MongoDatabase.Collection("users").FindOneAndUpdate(dbCtx, claimFilter, claimUpdate)
-	if err := claimResult.Decode(&prevUser); err != nil {
-		if err == mongo.ErrNoDocuments {
-			var current models.User
-			wait := resendCooldown
-			if ferr := db.MongoDatabase.Collection("users").FindOne(dbCtx, bson.M{"email": request.Email}).Decode(&current); ferr == nil && !current.VerificationCodeSentAt.IsZero() {
-				remaining := resendCooldown - time.Since(current.VerificationCodeSentAt)
-				if remaining > 0 {
-					wait = remaining
-				}
-			}
-			ctx.JSON(429, gin.H{
-				"error":             "Please wait before requesting another code",
-				"retryAfterSeconds": int(wait.Seconds()),
-			})
-			return
-		}
-		ctx.JSON(500, gin.H{"error": "Failed to resend code", "message": err.Error()})
+	if !ok {
+		ctx.JSON(429, gin.H{
+			"error":             "Please wait before requesting another code",
+			"retryAfterSeconds": int(wait.Seconds()),
+		})
 		return
 	}
 
@@ -738,6 +842,7 @@ func ResendVerification(ctx *gin.Context) {
 		"$set": bson.M{
 			"verificationCode":       newCode,
 			"verificationCodeExpiry": now.Add(24 * time.Hour),
+			"verificationAttempts":   0,
 			"updatedAt":              time.Now(),
 		},
 	}
@@ -759,4 +864,97 @@ func ResendVerification(ctx *gin.Context) {
 	}
 
 	ctx.JSON(200, gin.H{"message": genericMessage})
+}
+
+func constantTimeCodeMatch(expected, actual string) bool {
+	if expected == "" || actual == "" || len(expected) != len(actual) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) == 1
+}
+
+// recordFailedOTPAttempt atomically increments the failed OTP counter and
+// invalidates the active code once maxOTPVerifyAttempts is reached.
+func recordFailedOTPAttempt(
+	ctx context.Context,
+	usersCol *mongo.Collection,
+	email string,
+	attemptsField string,
+	codeField string,
+	expiryField string,
+) (bool, error) {
+	var updated models.User
+	err := usersCol.FindOneAndUpdate(
+		ctx,
+		bson.M{"email": email},
+		bson.M{
+			"$inc": bson.M{attemptsField: 1},
+			"$set": bson.M{"updatedAt": time.Now()},
+		},
+		options.FindOneAndUpdate().SetReturnDocument(options.After),
+	).Decode(&updated)
+	if err != nil {
+		return false, err
+	}
+
+	attempts := updated.VerificationAttempts
+	if attemptsField == "resetPasswordAttempts" {
+		attempts = updated.ResetPasswordAttempts
+	}
+	if attempts >= maxOTPVerifyAttempts {
+		_, _ = usersCol.UpdateOne(
+			ctx,
+			bson.M{"email": email, attemptsField: bson.M{"$gte": maxOTPVerifyAttempts}},
+			bson.M{"$set": bson.M{
+				codeField:   "",
+				expiryField: time.Time{},
+				"updatedAt": time.Now(),
+			}},
+		)
+		return true, nil
+	}
+	return false, nil
+}
+
+func claimOTPSendSlot(
+	ctx context.Context,
+	usersCol *mongo.Collection,
+	email string,
+	sentAtField string,
+	now time.Time,
+) (models.User, time.Duration, bool, error) {
+	cooldownThreshold := now.Add(-otpResendCooldown)
+	claimFilter := bson.M{
+		"email": email,
+		"$or": []bson.M{
+			{sentAtField: bson.M{"$exists": false}},
+			{sentAtField: time.Time{}},
+			{sentAtField: bson.M{"$lte": cooldownThreshold}},
+		},
+	}
+	claimUpdate := bson.M{"$set": bson.M{sentAtField: now, "updatedAt": now}}
+
+	var prevUser models.User
+	err := usersCol.FindOneAndUpdate(ctx, claimFilter, claimUpdate).Decode(&prevUser)
+	if err == nil {
+		return prevUser, 0, true, nil
+	}
+	if !errors.Is(err, mongo.ErrNoDocuments) {
+		return models.User{}, 0, false, err
+	}
+
+	var current models.User
+	wait := otpResendCooldown
+	if ferr := usersCol.FindOne(ctx, bson.M{"email": email}).Decode(&current); ferr == nil {
+		sentAt := current.VerificationCodeSentAt
+		if sentAtField == "resetPasswordCodeSentAt" {
+			sentAt = current.ResetPasswordCodeSentAt
+		}
+		if !sentAt.IsZero() {
+			if remaining := otpResendCooldown - time.Since(sentAt); remaining > 0 {
+				wait = remaining
+			}
+		}
+	}
+	return models.User{}, wait, false, nil
 }

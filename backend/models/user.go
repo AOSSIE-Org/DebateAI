@@ -26,8 +26,11 @@ type User struct {
 	VerificationCode        string             `bson:"verificationCode,omitempty"`
 	VerificationCodeExpiry  time.Time          `bson:"verificationCodeExpiry,omitempty"`
 	VerificationCodeSentAt  time.Time          `bson:"verificationCodeSentAt,omitempty"`
+	VerificationAttempts    int                `bson:"verificationAttempts,omitempty"`
 	ResetPasswordCode       string             `bson:"resetPasswordCode,omitempty"`
 	ResetPasswordCodeExpiry time.Time          `bson:"resetPasswordCodeExpiry,omitempty"`
+	ResetPasswordCodeSentAt time.Time          `bson:"resetPasswordCodeSentAt,omitempty"`
+	ResetPasswordAttempts   int                `bson:"resetPasswordAttempts,omitempty"`
 	CreatedAt               time.Time          `bson:"createdAt"`
 	UpdatedAt               time.Time          `bson:"updatedAt"`
 	Score                   int                `bson:"score" json:"score"`
