@@ -301,45 +301,40 @@ const CommunityFeed: React.FC = () => {
         ? data.posts.map((raw) => normalizePost(raw))
         : [];
 
-      // Fetch follow status for each post if user is logged in
+      // Fetch the following list at most once for an authenticated feed.
       if (token && normalizedPosts.length > 0 && userId) {
-        const postsWithStatus = await Promise.all(
-          normalizedPosts.map(async (post) => {
-            try {
-              // Check follow status - check if current user follows this post author
-              // Only check if it's not the current user's post
-              let isFollowing = false;
-              if (!post.isOwnPost && post.userId !== userId) {
-                try {
-                  const followResponse = await fetch(
-                    `${baseURL}/users/${userId}/following`,
-                    {
-                      headers: {
-                        Authorization: `Bearer ${token}`,
-                      },
-                    }
-                  );
-                  if (followResponse.ok) {
-                    const followData =
-                      (await followResponse.json()) as FollowResponse;
-                    const following = followData.following || [];
-                    isFollowing = following.some((f) => f.id === post.userId);
-                  }
-                } catch (err) {
-                  console.error("Error checking follow status:", err);
-                }
-              }
-
-              return {
-                ...post,
-                isFollowing,
-              };
-            } catch (err) {
-              console.error("Error fetching post status:", err);
-              return post;
-            }
-          })
+        let followingIds = new Set<string>();
+        const hasOtherUsersPosts = normalizedPosts.some(
+          (post) => !post.isOwnPost && post.userId !== userId
         );
+
+        if (hasOtherUsersPosts) {
+          try {
+            const followResponse = await fetch(
+              `${baseURL}/users/${userId}/following`,
+              { headers: { Authorization: `Bearer ${token}` } }
+            );
+
+            if (followResponse.ok) {
+              const followData =
+                (await followResponse.json()) as FollowResponse;
+              followingIds = new Set(
+                (followData.following || []).map((f) => f.id)
+              );
+            }
+          } catch (err) {
+            console.error("Error checking follow status:", err);
+          }
+        }
+
+        const postsWithStatus = normalizedPosts.map((post) => ({
+          ...post,
+          isFollowing:
+            !post.isOwnPost &&
+            post.userId !== userId &&
+            followingIds.has(post.userId),
+        }));
+
         setPosts(postsWithStatus);
       } else {
         setPosts(normalizedPosts);
