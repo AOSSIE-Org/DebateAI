@@ -10,6 +10,7 @@ import { useAtom } from "jotai";
 import { userAtom } from "@/state/userAtom";
 import { DEFAULT_AVATAR_URL } from "@/constants/avatar";
 import { useToast } from "@/hooks/use-toast";
+import ReactMarkdown from "react-markdown";
 
 // Bot type definition (same as in BotSelection)
 interface Bot {
@@ -837,7 +838,28 @@ const DebateRoom: React.FC = () => {
             <span className="text-xs text-muted-foreground block mb-1">
               {msg.phase}
             </span>
-            {msg.text}
+            {sender === "Bot" ? (
+              <ReactMarkdown
+                components={{
+                  ul: ({ children }) => <ul className="list-disc pl-6">{children}</ul>,
+                  ol: ({ children, start }) => <ol start={start} className="list-decimal pl-6">{children}</ol>,
+                  p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
+                  h1: ({ children }) => <h1 className="text-xl font-bold mb-2">{children}</h1>,
+                  h2: ({ children }) => <h2 className="text-lg font-bold mb-2">{children}</h2>,
+                  h3: ({ children }) => <h3 className="text-base font-semibold mb-1">{children}</h3>,
+                  a: ({ children, href }) => (
+                    <a href={href} className="text-primary underline underline-offset-2 hover:opacity-80">
+                      {children}
+                    </a>
+                  ),
+                  img: ({ alt }) => <span>{alt}</span>,
+                }}
+              >
+                {msg.text}
+              </ReactMarkdown>
+            ) : (
+              msg.text
+            )}
           </div>
         ))}
         <div ref={messagesEndRef} />
