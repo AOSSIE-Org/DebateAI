@@ -847,6 +847,11 @@ const DebateRoom: React.FC = () => {
                   h1: ({ children }) => <h1 className="text-xl font-bold mb-2">{children}</h1>,
                   h2: ({ children }) => <h2 className="text-lg font-bold mb-2">{children}</h2>,
                   h3: ({ children }) => <h3 className="text-base font-semibold mb-1">{children}</h3>,
+                  a: ({ children, href }) => (
+                    <a href={href} className="text-primary underline underline-offset-2 hover:opacity-80">
+                      {children}
+                    </a>
+                  ),
                   img: ({ alt }) => <span>{alt}</span>,
                 }}
               >
