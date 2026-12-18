@@ -10,6 +10,7 @@ import { useAtom } from "jotai";
 import { userAtom } from "@/state/userAtom";
 import { DEFAULT_AVATAR_URL } from "@/constants/avatar";
 import { useToast } from "@/hooks/use-toast";
+import ReactMarkdown from "react-markdown";
 
 // Bot type definition (same as in BotSelection)
 interface Bot {
@@ -837,7 +838,7 @@ const DebateRoom: React.FC = () => {
             <span className="text-xs text-muted-foreground block mb-1">
               {msg.phase}
             </span>
-            {msg.text}
+            <ReactMarkdown>{msg.text}</ReactMarkdown>
           </div>
         ))}
         <div ref={messagesEndRef} />
