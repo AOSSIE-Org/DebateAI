@@ -842,7 +842,11 @@ const DebateRoom: React.FC = () => {
               <ReactMarkdown
                 components={{
                   ul: ({ children }) => <ul className="list-disc pl-6">{children}</ul>,
-                  ol: ({ children }) => <ol className="list-decimal pl-6">{children}</ol>,
+                  ol: ({ children, start }) => <ol start={start} className="list-decimal pl-6">{children}</ol>,
+                  p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
+                  h1: ({ children }) => <h1 className="text-xl font-bold mb-2">{children}</h1>,
+                  h2: ({ children }) => <h2 className="text-lg font-bold mb-2">{children}</h2>,
+                  h3: ({ children }) => <h3 className="text-base font-semibold mb-1">{children}</h3>,
                   img: ({ alt }) => <span>{alt}</span>,
                 }}
               >
