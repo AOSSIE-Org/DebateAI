@@ -838,7 +838,19 @@ const DebateRoom: React.FC = () => {
             <span className="text-xs text-muted-foreground block mb-1">
               {msg.phase}
             </span>
-            <ReactMarkdown>{msg.text}</ReactMarkdown>
+            {sender === "Bot" ? (
+              <ReactMarkdown
+                components={{
+                  ul: ({ children }) => <ul className="list-disc pl-6">{children}</ul>,
+                  ol: ({ children }) => <ol className="list-decimal pl-6">{children}</ol>,
+                  img: ({ alt }) => <span>{alt}</span>,
+                }}
+              >
+                {msg.text}
+              </ReactMarkdown>
+            ) : (
+              msg.text
+            )}
           </div>
         ))}
         <div ref={messagesEndRef} />
