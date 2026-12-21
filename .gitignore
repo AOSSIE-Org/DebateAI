@@ -6,3 +6,4 @@ vite.config.ts.timestamp-*.mjs
 .vscode/*.exe
 backend/main
 backend/server
+.DS_Store
