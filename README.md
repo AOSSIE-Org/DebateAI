@@ -65,9 +65,26 @@ You can run DebateAI locally using either **Docker Compose** (recommended for a 
 
 ---
 
+### Prerequisites
+
+| Tool | Version / Requirement | Notes |
+| :--- | :--- | :--- |
+| **Git** | Latest | Version control |
+| **Docker & Docker Compose** | Latest | **Recommended** for one-command full-stack setup |
+| **Go** | `1.20` or higher (`1.24` recommended) | Required for manual backend setup |
+| **Node.js & npm** | `Node.js 20+` & `npm 9+` | Required for manual frontend setup |
+| **MongoDB** | `6.0+` (or MongoDB Atlas URI) | Required for manual backend setup |
+| **Redis** | `7.0+` (local or remote) | Required for sessions/caching in manual setup |
+
+---
+
 ### Option 1: Quick Start with Docker (Recommended)
 
-DebateAI includes pre-configured Dockerfiles for both frontend and backend along with a root `docker-compose.yml` that starts the Backend, Frontend, MongoDB, and Redis automatically.
+DebateAI includes pre-configured Dockerfiles (`backend/Dockerfile.dev`, `frontend/Dockerfile.dev`) and a root `docker-compose.yml` that starts:
+- **Backend Service** (Go Gin server on port `1313`)
+- **Frontend Service** (Vite + React dev server on port `5173`)
+- **MongoDB Service** (Port `27017`)
+- **Redis Service** (Port `6379`)
 
 #### 1. Setup Environment Files
 
@@ -84,12 +101,28 @@ cp .env.example .env
 cd ..
 ```
 
+Configure your credentials inside `backend/.env` and `frontend/.env` as needed:
+- `backend/.env`:
+  - `GEMINI_API_KEY`: API key for AI debate features
+  - `JWT_SECRET`: Secret key for signing authentication tokens
+  - `GOOGLE_CLIENT_ID`: Google OAuth client ID
+- `frontend/.env`:
+  - `VITE_BASE_URL`: `http://localhost:1313`
+  - `VITE_API_URL`: `http://localhost:1313`
+  - `VITE_GOOGLE_CLIENT_ID`: Google OAuth client ID
+
 #### 2. Run with Docker Compose
 
 From the root project directory:
 
 ```bash
 docker compose up --build
+```
+
+To run in detached (background) mode:
+
+```bash
+docker compose up -d --build
 ```
 
 - **Frontend:** [http://localhost:5173](http://localhost:5173)
@@ -107,11 +140,7 @@ docker compose down
 
 ### Option 2: Manual Local Setup
 
-#### Prerequisites
-- **Go** (version 1.20 or later, 1.24 recommended)
-- **Node.js** (version 20 or later) & **npm**
-- **MongoDB** (local instance or MongoDB Atlas)
-- **Redis** (local instance or cloud Redis)
+See the [prerequisites](#prerequisites) above (Go, Node.js & npm, MongoDB, Redis).
 
 ---
 
@@ -156,11 +185,14 @@ gemini:
   apiKey: "<YOUR_GEMINI_API_KEY>"
 ```
 
+Also set the JWT secret, SMTP, or Google OAuth Client ID as needed.
+
 #### 5. Run the Backend Server
 
-From the `backend` directory, start the server:
+From the `backend` directory, download the Go dependencies and start the server:
 
 ```bash
+go mod download
 go run cmd/server/main.go
 ```
 
@@ -205,39 +237,59 @@ The frontend will run on [http://localhost:5173](http://localhost:5173).
 
 ---
 
+## Testing & Code Quality
+
+Before submitting any changes, verify that your code compiles, passes tests, and satisfies the linting standards.
+
+**Backend** (from the `backend/` directory):
+
+```bash
+cd backend
+go mod download   # download dependencies
+go build ./...    # build check
+go vet ./...      # Go vet linter
+go test ./...     # automated tests
+```
+
+**Frontend** (from the `frontend/` directory):
+
+```bash
+cd frontend
+npm run lint      # ESLint
+npm run build     # TypeScript build check
+```
+
+---
+
+## Architecture & Tech Stack
+
+- **Backend**:
+  - Language: **Go** (`1.24`)
+  - Web Framework: **Gin**
+  - Real-Time Communication: **WebSockets** & **WebRTC**
+  - Authorization: **Casbin RBAC**
+  - Database: **MongoDB**
+  - Caching & State: **Redis**
+  - AI Engine: **Google Gemini API** (`google.golang.org/genai`)
+- **Frontend**:
+  - Core: **React 18** with **TypeScript**
+  - Bundler: **Vite**
+  - Styling: **Tailwind CSS**
+  - Component Primitives: **Radix UI**
+  - State Management: **Jotai**
+  - Networking: **Axios**, **Socket.IO Client**, **Reconnecting WebSocket**
+
+---
+
 ## Contribution Guidelines
 
-Thank you for your interest in contributing to **DebateAI**! Please refer to our detailed [`CONTRIBUTING.md`](CONTRIBUTING.md) for full contribution guidelines, testing procedures, coding standards, and Git workflows.
+Please follow AOSSIE's [Contribution Guidelines](CONTRIBUTING.md). Project-specific rules:
 
-### Quick Contribution Steps
+- **Sign off your commits** to comply with the Developer Certificate of Origin: `git commit -s -m "feat: your commit message"`.
+- **Video demonstration:** if your Pull Request introduces UI/UX changes, user interactions, or new features, record a short video demo (e.g., using [Loom](https://www.loom.com/), OBS, or an equivalent screen recording tool) and attach the link or embed the recording in the PR description.
+- Open PRs against `main`.
 
-1. **Fork the Repository:** Fork [DebateAI](https://github.com/AOSSIE-Org/DebateAI) and clone your fork locally:
-   ```bash
-   git clone https://github.com/<your-username>/DebateAI.git
-   cd DebateAI
-   ```
-2. **Create a Feature Branch:**
-   ```bash
-   git checkout -b feat/your-feature-name
-   ```
-3. **Run Code Validation:**
-   - **Backend:** `cd backend && go test ./... && go vet ./...`
-   - **Frontend:** `cd frontend && npm run lint && npm run build`
-4. **Push and Open a Pull Request:** Push to your fork and open a PR against `main`.
-
----
-
-### Submitting a Video Demonstration
-
-To help maintainers review and understand your changes, please consider submitting a short video demo showcasing your feature or fix in your Pull Request description.
-
----
-
-### Reporting Issues
-
-If you find a bug or have a feature request:
-- Open an issue on [GitHub Issues](https://github.com/AOSSIE-Org/DebateAI/issues).
-- Clearly describe the problem, steps to reproduce, and suggest solutions if possible.
+For key contacts, mentors, and maintainers, see [`MAINTAINER.md`](MAINTAINER.md).
 
 ---
 
