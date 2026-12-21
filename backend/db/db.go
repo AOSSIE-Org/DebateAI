@@ -73,6 +73,38 @@ func EnsureIndexes() error {
 		return fmt.Errorf("failed to create displayName index: %w", err)
 	}
 	log.Println("DisplayName unique index ensured")
+
+	if err := EnsureRateLimitIndexes(ctx, MongoDatabase); err != nil {
+		return err
+	}
+	return nil
+}
+
+// EnsureRateLimitIndexes creates the unique compound window index and TTL
+// expiration index on rate_limits so atomic upserts never duplicate windows
+// and stale windows expire automatically.
+func EnsureRateLimitIndexes(ctx context.Context, database *mongo.Database) error {
+	if database == nil {
+		return fmt.Errorf("database is not initialized")
+	}
+	col := database.Collection("rate_limits")
+	models := []mongo.IndexModel{
+		{
+			Keys: bson.D{
+				{Key: "userId", Value: 1},
+				{Key: "action", Value: 1},
+				{Key: "windowStart", Value: 1},
+			},
+			Options: options.Index().SetUnique(true).SetName("unique_rate_limit_window"),
+		},
+		{
+			Keys:    bson.D{{Key: "windowStart", Value: 1}},
+			Options: options.Index().SetExpireAfterSeconds(120).SetName("ttl_rate_limit_window"),
+		},
+	}
+	if _, err := col.Indexes().CreateMany(ctx, models); err != nil {
+		return fmt.Errorf("failed to create rate_limits indexes: %w", err)
+	}
 	return nil
 }
 
