@@ -625,7 +625,7 @@ func loadConfig(ctx *gin.Context) *config.Config {
 	if cfgPath == "" {
 		cfgPath = "./config/config.prod.yml"
 	}
-	cfg, err := config.LoadConfig(cfgPath)
+	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		ctx.JSON(500, gin.H{"error": "Internal server error"})
 		return nil
