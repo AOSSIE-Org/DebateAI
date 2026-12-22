@@ -19,6 +19,43 @@ import (
 	"go.mongodb.org/mongo-driver/mongo"
 )
 
+// teamCapacity returns the effective capacity, defaulting legacy teams
+// without a maxSize to 4 (matching CreateTeam).
+func teamCapacity(maxSize int) int {
+	if maxSize <= 0 {
+		return 4
+	}
+	return maxSize
+}
+
+// joinTeamFilter matches a team only while it still has a free slot and
+// the user is not already a member. Putting both conditions in the update
+// filter makes the check-and-join atomic in MongoDB: two concurrent joins
+// for the last slot cannot both match, unlike an in-memory length check
+// followed by an unconditional update.
+func joinTeamFilter(objectID, userID primitive.ObjectID) bson.M {
+	return bson.M{
+		"_id":            objectID,
+		"members.userId": bson.M{"$ne": userID},
+		"$expr": bson.M{
+			"$lt": bson.A{
+				bson.M{"$size": bson.M{"$ifNull": bson.A{"$members", bson.A{}}}},
+				bson.M{"$cond": bson.A{
+					bson.M{"$gt": bson.A{"$maxSize", 0}},
+					"$maxSize",
+					4,
+				}},
+			},
+		},
+	}
+}
+
+// shouldRemoveFromMatchmaking reports whether a team with memberCount
+// members is short-handed for its size and so must not stay matchable.
+func shouldRemoveFromMatchmaking(memberCount, maxSize int) bool {
+	return memberCount < teamCapacity(maxSize)
+}
+
 // generateTeamCode generates a unique 6-character team code
 func generateTeamCode() string {
 	const charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -176,6 +213,12 @@ func UpdateTeamSize(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update team size"})
 		return
+	}
+
+	// A team queued for matchmaking at its old size is no longer a valid
+	// match if it is short-handed under the new size.
+	if shouldRemoveFromMatchmaking(len(team.Members), updateData.MaxSize) {
+		services.RemoveFromMatchmaking(objectID)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Team size updated successfully"})
@@ -353,12 +396,7 @@ func JoinTeam(c *gin.Context) {
 		return
 	}
 
-	capacity := team.MaxSize
-	if capacity <= 0 {
-		capacity = 4
-	}
-
-	if len(team.Members) >= capacity {
+	if len(team.Members) >= teamCapacity(team.MaxSize) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Team is already full"})
 		return
 	}
@@ -368,18 +406,21 @@ func JoinTeam(c *gin.Context) {
 	for _, member := range team.Members {
 		totalElo += member.Elo
 	}
-	if len(team.Members) >= team.MaxSize {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Team is already full"})
-		return
-	}
 	totalElo += newMember.Elo
 	newAverageElo := totalElo / float64(len(team.Members)+1)
 
 	update["$set"].(bson.M)["averageElo"] = newAverageElo
 
-	_, err = collection.UpdateOne(context.Background(), bson.M{"_id": objectID}, update)
+	// The capacity/member conditions live in the filter, so this update
+	// is the atomic gate: a concurrent join that took the last slot (or
+	// the same user joining twice) makes this match nothing.
+	result, err := collection.UpdateOne(context.Background(), joinTeamFilter(objectID, userID.(primitive.ObjectID)), update)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to join team"})
+		return
+	}
+	if result.MatchedCount == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Team is already full"})
 		return
 	}
 
@@ -453,6 +494,13 @@ func LeaveTeam(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to leave team"})
 		return
+	}
+
+	// A short-handed team must not stay in the matchmaking pool, or it
+	// can be matched against a full team (same cleanup RemoveMember and
+	// DeleteTeam already do).
+	if shouldRemoveFromMatchmaking(memberCount, team.MaxSize) {
+		services.RemoveFromMatchmaking(objectID)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Successfully left team"})
