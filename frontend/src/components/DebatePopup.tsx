@@ -1,4 +1,5 @@
 import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { X } from 'lucide-react';
@@ -41,8 +42,11 @@ const DebatePopup: React.FC<DebatePopupProps> = ({ onClose }) => {
       );
 
       if (!response.ok) {
-        const data = await response.json().catch(() => null);
-        alert(data?.error || 'Unable to join this room.');
+        const data = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
+        alert(data.error || data.message || 'Unable to join this room.');
         return;
       }
 
@@ -72,11 +76,16 @@ const DebatePopup: React.FC<DebatePopupProps> = ({ onClose }) => {
         alert('Error creating room.');
         return;
       }
-      const room = await response.json();
+      const room = await safeJsonObject<{ id?: unknown }>(response, {});
+      if (typeof room.id !== 'string' || !room.id.trim()) {
+        throw new Error('The server returned an invalid room response.');
+      }
       navigate(`/debate-room/${room.id}`);
       onClose();
-    } catch {
-      alert('Error creating room.');
+    } catch (error) {
+      alert(
+        error instanceof Error ? error.message : 'Error creating room.'
+      );
     }
   };
 

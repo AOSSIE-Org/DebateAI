@@ -1,4 +1,5 @@
 import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
 import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { useAtom } from 'jotai';
 import { useUser } from '../hooks/useUser';
@@ -10,6 +11,47 @@ import {
   removeCommentFromTranscriptAtom,
   type Comment,
 } from '../state/commentsAtom';
+
+function getCommentIdentifier(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) {
+    return value;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as Record<string, unknown>).$oid === 'string' &&
+    ((value as Record<string, unknown>).$oid as string).trim()
+  ) {
+    return (value as Record<string, unknown>).$oid as string;
+  }
+  return null;
+}
+
+function isCommentRecord(
+  value: unknown
+): value is Record<string, unknown> & { content: string } {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value)
+  ) {
+    return false;
+  }
+
+  const comment = value as Record<string, unknown>;
+  return (
+    typeof comment.content === 'string' &&
+    Boolean(getCommentIdentifier(comment.id ?? comment._id)) &&
+    Boolean(getCommentIdentifier(comment.userId)) &&
+    (comment.parentId === undefined ||
+      comment.parentId === null ||
+      Boolean(getCommentIdentifier(comment.parentId)))
+  );
+}
 
 // Component to display comment author's avatar
 interface CommentAuthorAvatarProps {
@@ -55,18 +97,38 @@ const CommentAuthorAvatar: React.FC<CommentAuthorAvatarProps> = ({ userId }) => 
       });
 
       if (response.ok) {
-        const data = await response.json();
+        const data = await safeJsonObject<{
+          profile?: { id?: unknown; displayName?: string; avatarUrl?: string };
+          id?: unknown;
+          displayName?: string;
+          avatarUrl?: string;
+        }>(response, {});
         console.log('[CommentAuthorAvatar] Profile response:', data);
         // Verify the returned profile matches the requested userId
-        const returnedUserId = String(data.profile?.id || data.id || '').trim();
+        const profile =
+          typeof data.profile === 'object' &&
+          data.profile !== null &&
+          !Array.isArray(data.profile)
+            ? data.profile
+            : undefined;
+        const candidateId = profile?.id ?? data.id;
+        const returnedUserId =
+          typeof candidateId === 'string' ? candidateId.trim() : '';
         const requestedUserId = normalizedUserId;
         
         // Only update if userId hasn't changed during fetch
         if (userIdRef.current === currentUserId && returnedUserId === requestedUserId) {
           console.log('[CommentAuthorAvatar] Profile matches! Setting profile for userId:', requestedUserId);
           setProfile({
-            displayName: data.profile?.displayName || data.displayName,
-            avatarUrl: data.profile?.avatarUrl || data.avatarUrl,
+            displayName:
+              (typeof profile?.displayName === 'string' &&
+                profile.displayName) ||
+              (typeof data.displayName === 'string' && data.displayName) ||
+              undefined,
+            avatarUrl:
+              (typeof profile?.avatarUrl === 'string' && profile.avatarUrl) ||
+              (typeof data.avatarUrl === 'string' && data.avatarUrl) ||
+              undefined,
           });
         } else if (returnedUserId !== requestedUserId) {
           console.error('[CommentAuthorAvatar] Profile userId MISMATCH!', { 
@@ -76,7 +138,10 @@ const CommentAuthorAvatar: React.FC<CommentAuthorAvatarProps> = ({ userId }) => 
           });
         }
       } else {
-        const errorData = await response.json().catch(() => ({}));
+        const errorData = await safeJsonObject<{ error?: string; message?: string }>(
+          response,
+          {}
+        );
         console.error('[CommentAuthorAvatar] Failed to fetch profile:', response.status, errorData);
       }
     } catch (err) {
@@ -166,17 +231,33 @@ const CommentAuthorName: React.FC<CommentAuthorNameProps> = ({ userId, onClick }
       });
 
       if (response.ok) {
-        const data = await response.json();
+        const data = await safeJsonObject<{
+          profile?: { id?: unknown; displayName?: string };
+          id?: unknown;
+          displayName?: string;
+        }>(response, {});
         console.log('[CommentAuthorName] Profile response:', data);
         // Verify the returned profile matches the requested userId
-        const returnedUserId = String(data.profile?.id || data.id || '').trim();
+        const profile =
+          typeof data.profile === 'object' &&
+          data.profile !== null &&
+          !Array.isArray(data.profile)
+            ? data.profile
+            : undefined;
+        const candidateId = profile?.id ?? data.id;
+        const returnedUserId =
+          typeof candidateId === 'string' ? candidateId.trim() : '';
         const requestedUserId = normalizedUserId;
         
         // Only update if userId hasn't changed during fetch
         if (userIdRef.current === currentUserId && returnedUserId === requestedUserId) {
           console.log('[CommentAuthorName] Profile matches! Setting profile for userId:', requestedUserId);
           setProfile({
-            displayName: data.profile?.displayName || data.displayName,
+            displayName:
+              (typeof profile?.displayName === 'string' &&
+                profile.displayName) ||
+              (typeof data.displayName === 'string' && data.displayName) ||
+              undefined,
           });
         } else if (returnedUserId !== requestedUserId) {
           console.error('[CommentAuthorName] Profile userId MISMATCH!', { 
@@ -186,7 +267,10 @@ const CommentAuthorName: React.FC<CommentAuthorNameProps> = ({ userId, onClick }
           });
         }
       } else {
-        const errorData = await response.json().catch(() => ({}));
+        const errorData = await safeJsonObject<{ error?: string; message?: string }>(
+          response,
+          {}
+        );
         console.error('[CommentAuthorName] Failed to fetch profile:', response.status, errorData);
       }
     } catch (err) {
@@ -315,35 +399,38 @@ const CommentTree: React.FC<CommentTreeProps> = ({
         throw new Error('Failed to fetch comments');
       }
 
-      const data = await response.json();
-      const rawComments = data.comments || [];
+      const data = await safeJsonObject<{ comments?: unknown }>(response, {});
+      if (!Array.isArray(data.comments)) {
+        throw new Error('Invalid comments response');
+      }
+      const rawComments = data.comments;
+      if (!rawComments.every(isCommentRecord)) {
+        throw new Error('Invalid comments response');
+      }
       
-      // Ensure userId is a string for all comments
-      const flatComments: Comment[] = rawComments.map((comment: any) => {
-        // Convert userId to string if needed
-        const userId = typeof comment.userId === 'string' 
-          ? comment.userId 
-          : (comment.userId?.$oid || comment.userId?.toString() || String(comment.userId || ''));
-        
-        console.log('Processing comment - original userId:', comment.userId, 'type:', typeof comment.userId, 'converted:', userId);
-        
-        // Always clear displayName and avatarUrl to force fetching from the correct user profile
-        // This prevents showing the logged-in user's profile for other users' comments
-        // We'll fetch the profile dynamically using the comment's userId
-        const processedComment = {
-          ...comment,
-          userId: userId,
-          id: String(comment.id || comment._id || ''),
-          transcriptId: String(comment.transcriptId || ''),
-          // Clear displayName and avatarUrl - they will be fetched dynamically based on userId
-          displayName: undefined,
-          avatarUrl: undefined,
+      const flatComments: Comment[] = rawComments.map((comment) => {
+        const parentId =
+          comment.parentId === undefined || comment.parentId === null
+            ? comment.parentId
+            : getCommentIdentifier(comment.parentId);
+        return {
+          id: getCommentIdentifier(comment.id ?? comment._id)!,
+          transcriptId: getCommentIdentifier(comment.transcriptId) || '',
+          parentId,
+          path:
+            Array.isArray(comment.path) &&
+            comment.path.every((part) => typeof part === 'string')
+              ? comment.path
+              : [],
+          content: comment.content as string,
+          userId: getCommentIdentifier(comment.userId)!,
+          email: typeof comment.email === 'string' ? comment.email : '',
+          displayName: '',
+          avatarUrl:
+            typeof comment.avatarUrl === 'string' ? comment.avatarUrl : undefined,
+          createdAt: typeof comment.createdAt === 'string' ? comment.createdAt : '',
+          updatedAt: typeof comment.updatedAt === 'string' ? comment.updatedAt : '',
         };
-        
-        // Profile data will be fetched dynamically using ProfileHover and CommentAuthorAvatar components
-        // This ensures we always show the correct comment author's profile, not the logged-in user's
-        
-        return processedComment;
       });
       
       console.log('Processed comments:', flatComments);
@@ -395,8 +482,13 @@ const CommentTree: React.FC<CommentTreeProps> = ({
       });
 
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || 'Failed to post comment');
+        const errorData = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
+        throw new Error(
+          errorData.error || errorData.message || 'Failed to post comment'
+        );
       }
       
       // Fetch updated comments (including the new one) and update atom

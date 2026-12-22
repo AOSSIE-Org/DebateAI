@@ -1,4 +1,5 @@
 import config from "../../config/config";
+import { safeJsonObject } from "../../utils/safeJson";
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -386,8 +387,15 @@ export const ForgotPasswordForm: React.FC<ForgotPasswordFormProps> = ({
       });
 
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        setError(data.error || data.message || 'Failed to send reset password code. Please try again.');
+        const data = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
+        setError(
+          data.error ||
+            data.message ||
+            `Failed to send reset password code (HTTP ${response.status}). Please try again.`
+        );
         return;
       }
 

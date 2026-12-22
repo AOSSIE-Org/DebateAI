@@ -1,5 +1,6 @@
 import config from "../config/config";
 import { getAuthToken } from "@/utils/auth";
+import { safeJsonObject } from "../utils/safeJson";
 
 const API_BASE_URL =
   config.baseUrl?.replace(/\/+$/, "") ?? "http://localhost:1313";
@@ -47,6 +48,7 @@ export const createTournament = async (
   tournament: CreateTournamentData
 ): Promise<CreatedTournament> => {
   const token = getAuthToken();
+
   if (!token) {
     throw new Error("Please sign in before creating a tournament.");
   }
@@ -60,23 +62,31 @@ export const createTournament = async (
     body: JSON.stringify(tournament),
   });
 
-  let data: ApiError | CreatedTournament;
+  if (!response.ok) {
+    const error = await safeJsonObject<ApiError>(response, {});
 
-  if (response.ok) {
-    try {
-      data = await response.json();
-    } catch {
-      throw new Error("Server returned an invalid response. Please try again.");
-    }
-  } else {
-    data = await response.json().catch(() => ({} as ApiError));
-    const errorData = data as ApiError;
     throw new Error(
-      errorData.error ||
-      errorData.message ||
-      `Tournament creation failed (${response.status}).`
+      error.error ||
+        error.message ||
+        `Tournament creation failed (${response.status}).`
     );
   }
 
-  return data as CreatedTournament;
+  const data = await safeJsonObject<CreatedTournament>(
+    response,
+    {} as CreatedTournament
+  );
+
+  if (
+    !data.id ||
+    !data.topic ||
+    !data.hostId ||
+    !Array.isArray(data.participants)
+  ) {
+    throw new Error(
+      "Server returned an invalid response. Please try again."
+    );
+  }
+
+  return data;
 };

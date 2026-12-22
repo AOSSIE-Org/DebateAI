@@ -1,22 +1,36 @@
+
 import config from "../config/config";
-import { getAuthToken } from '@/utils/auth';
+import { getAuthToken } from "@/utils/auth";
+import { safeJsonObject } from "@/utils/safeJson";
 
 const baseURL =
   config.baseUrl ??
   (import.meta.env.DEV ? "http://localhost:1313" : undefined);
+
 if (!baseURL) {
   throw new Error("VITE_BASE_URL is not set. Define it in your frontend .env file.");
 }
 
+interface ApiError {
+  error?: string;
+  message?: string;
+}
+
+type BackendPhaseTiming = {
+  name: string;
+  userTime: number;
+  botTime: number;
+};
+
 export type DebateMessage = {
   sender: "User" | "Bot" | "Judge";
   text: string;
-  phase?: string; // Optional phase field for DebateRoom compatibility
+  phase?: string;
 };
 
 export type PhaseTiming = {
   name: string;
-  time: number; // Single time value for both user and bot, in seconds
+  time: number;
 };
 
 export type DebateRequest = {
@@ -25,8 +39,8 @@ export type DebateRequest = {
   history: DebateMessage[];
   botName: string;
   stance: string;
-  phaseTimings?: PhaseTiming[]; // For createDebate
-  context?: string; // Added optional context field
+  phaseTimings?: PhaseTiming[];
+  context?: string;
 };
 
 export type DebateResponse = {
@@ -35,7 +49,7 @@ export type DebateResponse = {
   botLevel: string;
   topic: string;
   stance: string;
-  phaseTimings?: PhaseTiming[]; // Included in response for consistency
+  phaseTimings?: PhaseTiming[];
 };
 
 export type JudgeRequest = {
@@ -47,10 +61,25 @@ export type JudgeResponse = {
   result: string;
 };
 
-// Function to create a new debate
-export const createDebate = async (data: DebateRequest): Promise<DebateResponse> => {
+type CreateDebateResponse = Omit<DebateResponse, "phaseTimings"> & {
+  phaseTimings?: BackendPhaseTiming[];
+};
+
+const getApiError = async (
+  response: Response,
+  fallback: string
+): Promise<Error> => {
+  const error = await safeJsonObject<ApiError>(response, {});
+  return new Error(
+    error.error || error.message || `${fallback} (HTTP ${response.status})`
+  );
+};
+
+export const createDebate = async (
+  data: DebateRequest
+): Promise<DebateResponse> => {
   const token = getAuthToken();
-  // Convert phaseTimings to backend-compatible format (userTime and botTime)
+
   const payload = {
     ...data,
     phaseTimings: data.phaseTimings?.map((pt) => ({
@@ -71,23 +100,51 @@ export const createDebate = async (data: DebateRequest): Promise<DebateResponse>
   });
 
   if (!response.ok) {
-    throw new Error("Failed to create debate");
+    throw await getApiError(response, "Failed to create debate");
   }
 
-  const result = await response.json();
-  // Convert back to single time format for frontend consistency
+  const result = await safeJsonObject<CreateDebateResponse>(response, {
+    debateId: "",
+    botName: "",
+    botLevel: "",
+    topic: "",
+    stance: "",
+  });
+
+  if (
+    !result.debateId ||
+    !result.botName ||
+    !result.botLevel ||
+    !result.topic ||
+    !result.stance ||
+    (result.phaseTimings !== undefined &&
+      (!Array.isArray(result.phaseTimings) ||
+        !result.phaseTimings.every(
+          (timing) =>
+            typeof timing === "object" &&
+            timing !== null &&
+            !Array.isArray(timing) &&
+            typeof timing.name === "string" &&
+            typeof timing.userTime === "number"
+        )))
+  ) {
+    throw new Error("Invalid response received while creating debate.");
+  }
+
   return {
     ...result,
-    phaseTimings: result.phaseTimings?.map((pt: { name: string; userTime: number; botTime: number }) => ({
+    phaseTimings: result.phaseTimings?.map((pt) => ({
       name: pt.name,
-      time: pt.userTime, // Assuming userTime and botTime are equal
+      time: pt.userTime,
     })),
   };
 };
 
-// Function to send a message in an existing debate
-export const sendDebateMessage = async (data: DebateRequest): Promise<{ response: string }> => {
+export const sendDebateMessage = async (
+  data: DebateRequest
+): Promise<{ response: string }> => {
   const token = getAuthToken();
+
   const response = await fetch(`${baseURL}/vsbot/debate`, {
     method: "POST",
     headers: {
@@ -99,15 +156,24 @@ export const sendDebateMessage = async (data: DebateRequest): Promise<{ response
   });
 
   if (!response.ok) {
-    throw new Error("Failed to send debate message");
+    throw await getApiError(response, "Failed to send debate message");
   }
 
-  const result = await response.json();
-  return { response: result.response }; // Adjusted to return bot's response directly
+  const result = await safeJsonObject<{ response?: string }>(response, {});
+
+  if (typeof result.response !== "string" || !result.response.trim()) {
+    throw new Error("Invalid response received from the debate bot.");
+  }
+
+  return { response: result.response };
 };
 
-export const concedeDebate = async (debateId: string, history: DebateMessage[] = []): Promise<void> => {
+export const concedeDebate = async (
+  debateId: string,
+  history: DebateMessage[] = []
+): Promise<void> => {
   const token = getAuthToken();
+
   const response = await fetch(`${baseURL}/vsbot/concede`, {
     method: "POST",
     headers: {
@@ -119,13 +185,15 @@ export const concedeDebate = async (debateId: string, history: DebateMessage[] =
   });
 
   if (!response.ok) {
-    throw new Error("Failed to concede debate");
+    throw await getApiError(response, "Failed to concede debate");
   }
 };
 
-// Function to judge a debate
-export const judgeDebate = async (data: JudgeRequest): Promise<JudgeResponse> => {
+export const judgeDebate = async (
+  data: JudgeRequest
+): Promise<JudgeResponse> => {
   const token = getAuthToken();
+
   const response = await fetch(`${baseURL}/vsbot/judge`, {
     method: "POST",
     headers: {
@@ -137,8 +205,14 @@ export const judgeDebate = async (data: JudgeRequest): Promise<JudgeResponse> =>
   });
 
   if (!response.ok) {
-    throw new Error("Failed to judge debate");
+    throw await getApiError(response, "Failed to judge debate");
   }
 
-  return response.json();
+  const result = await safeJsonObject<{ result?: string }>(response, {});
+
+  if (typeof result.result !== "string" || !result.result.trim()) {
+    throw new Error("Invalid response received from the debate judge.");
+  }
+
+  return { result: result.result };
 };

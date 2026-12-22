@@ -1,4 +1,4 @@
-import { getServer, isOfficial } from "@/lib/server";
+import { getServer, isOfficial } from '@/lib/server';
 import {
   createContext,
   useState,
@@ -12,25 +12,112 @@ import { useSetAtom } from 'jotai';
 import { userAtom } from '@/state/userAtom';
 import type { User } from '@/types/user';
 import { DEFAULT_AVATAR_URL } from '@/constants/avatar';
+import { safeJsonObject } from '@/utils/safeJson';
+
+type AuthApiResponse = {
+  error?: string;
+  message?: string;
+  code?: string;
+  accessToken?: string;
+  retryAfterSeconds?: number;
+  user?: unknown;
+  profile?: unknown;
+};
+
+type UserMessageError = Error & {
+  userMessage?: string;
+};
+
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return (error as UserMessageError).userMessage || error.message;
+  }
+
+  if (typeof error === 'string') {
+    return error;
+  }
+
+  return 'An unexpected error occurred';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeAuthUser(
+  userData: unknown,
+  fallbackEmail: string,
+  defaultRating: number,
+  verified = false,
+  fallbackDisplayName = 'User'
+): User {
+  if (userData !== undefined && userData !== null && !isRecord(userData)) {
+    throw new Error('The server returned an invalid user profile.');
+  }
+  const profile = isRecord(userData) ? userData : {};
+  const readString = (key: string, fallback: string) =>
+    typeof profile[key] === 'string' ? profile[key] as string : fallback;
+  const readOptionalString = (key: string) =>
+    typeof profile[key] === 'string' ? profile[key] as string : undefined;
+  const readNumber = (key: string, fallback: number) =>
+    typeof profile[key] === 'number' && Number.isFinite(profile[key])
+      ? profile[key] as number
+      : fallback;
+
+  return {
+    id: readOptionalString('id') || readOptionalString('_id'),
+    email: readString('email', fallbackEmail) || fallbackEmail,
+    displayName:
+      readString('displayName', fallbackDisplayName) || fallbackDisplayName,
+    bio: readString('bio', ''),
+    rating: readNumber('rating', defaultRating) || defaultRating,
+    rd: readNumber('rd', 350) || 350,
+    volatility: readNumber('volatility', 0.06) || 0.06,
+    lastRatingUpdate: readString(
+      'lastRatingUpdate',
+      new Date().toISOString()
+    ),
+    avatarUrl: readString('avatarUrl', DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
+    twitter: readOptionalString('twitter') || undefined,
+    instagram: readOptionalString('instagram') || undefined,
+    linkedin: readOptionalString('linkedin') || undefined,
+    password: '',
+    nickname:
+      readString('nickname', fallbackDisplayName) || fallbackDisplayName,
+    isVerified: verified || profile.isVerified === true,
+    verificationCode: readOptionalString('verificationCode'),
+    resetPasswordCode: readOptionalString('resetPasswordCode'),
+    createdAt: readString('createdAt', new Date().toISOString()),
+    updatedAt: readString('updatedAt', new Date().toISOString()),
+  };
+}
 
 const USER_CACHE_KEY = 'userProfile';
 
-const safeAuthFetch = async (endpoint: string, init?: RequestInit): Promise<Response> => {
+const safeAuthFetch = async (
+  endpoint: string,
+  init?: RequestInit
+): Promise<Response> => {
   const base = getServer();
   if (!base) {
-    const msg = 'The custom server URL is invalid. Fix it, or switch to the official server.';
+    const msg =
+      'The custom server URL is invalid. Fix it, or switch to the official server.';
     throw Object.assign(new Error(msg), { userMessage: msg });
   }
   const cleanBase = base.replace(/\/+$/, '');
   const cleanEndpoint = endpoint.replace(/^\/+/, '');
   try {
     return await fetch(`${cleanBase}/${cleanEndpoint}`, init);
-  } catch (err: any) {
-    if (!isOfficial() && base) {
+  } catch (err: unknown) {
+    if (!isOfficial() && base && err instanceof Error) {
       try {
-        err.userMessage = `Couldn't reach ${new URL(base).host}. Check the server URL and try again.`;
+        Object.assign(err, {
+          userMessage: `Couldn't reach ${
+            new URL(base).host
+          }. Check the server URL and try again.`,
+        });
       } catch {
-        // ignore
+        // Keep the original network error if the URL cannot be parsed.
       }
     }
     throw err;
@@ -77,14 +164,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   }, []);
 
   const handleError = useCallback((error: unknown) => {
-    const message =
-      typeof error === 'string'
-        ? error
-        : (error as any)?.userMessage ??
-          (error instanceof Error
-            ? error.message
-            : 'An unexpected error occurred');
-    setError(message);
+    setError(getErrorMessage(error));
   }, []);
 
   const logout = useCallback(() => {
@@ -107,87 +187,88 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     localStorage.setItem('token', accessToken);
   }, []);
 
-const verifyToken = useCallback(async () => {
-  const requestId = ++currentRequest.current;
+  const verifyToken = useCallback(async () => {
+    const requestId = ++currentRequest.current;
 
-  const storedToken = localStorage.getItem('token');
-  if (!storedToken) return;
+    const storedToken = localStorage.getItem('token');
+    if (!storedToken) return;
 
-  try {
-    const response = await safeAuthFetch('/verifyToken', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${storedToken}` },
-    });
-
-    // ignore if outdated
-    if (requestId !== currentRequest.current) return;
-
-    if (!response.ok) {
-      if (response.status !== 400 && response.status !== 401) {
-        console.error(`Token verification failed with status ${response.status}`);
-        return;
-      }
-
-      localStorage.removeItem('token');
-      setToken(null);
-      setUser(null);
-      navigate('/auth');
-      return;
-    }
-
-    setToken(storedToken);
-
-    const userResponse = await safeAuthFetch('/user/fetchprofile', {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${storedToken}` },
-    });
-
-    // ignore if outdated
-    if (requestId !== currentRequest.current) return;
-
-    if (userResponse.ok) {
-      const responseData = await userResponse.json();
+    try {
+      const response = await safeAuthFetch('/verifyToken', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${storedToken}` },
+      });
 
       // ignore if outdated
       if (requestId !== currentRequest.current) return;
 
-      const userData = responseData.profile;
+      if (!response.ok) {
+        if (response.status !== 400 && response.status !== 401) {
+          console.error(
+            `Token verification failed with status ${response.status}`
+          );
+          return;
+        }
 
-      const normalizedUser: User = {
-        id: userData.id || userData._id,
-        email: userData.email,
-        displayName: userData.displayName || 'User',
-        bio: userData.bio || '',
-        rating: userData.rating || 1500,
-        rd: userData.rd || 350,
-        volatility: userData.volatility || 0.06,
-        lastRatingUpdate:
-          userData.lastRatingUpdate || new Date().toISOString(),
-        avatarUrl: userData.avatarUrl || DEFAULT_AVATAR_URL,
-        twitter: userData.twitter,
-        instagram: userData.instagram,
-        linkedin: userData.linkedin,
-        password: '',
-        nickname: userData.nickname || 'User',
-        isVerified: userData.isVerified || false,
-        verificationCode: userData.verificationCode,
-        resetPasswordCode: userData.resetPasswordCode,
-        createdAt: userData.createdAt || new Date().toISOString(),
-        updatedAt: userData.updatedAt || new Date().toISOString(),
-      };
+        localStorage.removeItem('token');
+        setToken(null);
+        setUser(null);
+        navigate('/auth');
+        return;
+      }
 
-      // final safety check
+      setToken(storedToken);
+
+      const userResponse = await safeAuthFetch('/user/fetchprofile', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${storedToken}` },
+      });
+
+      // ignore if outdated
       if (requestId !== currentRequest.current) return;
 
-      setUser(normalizedUser);
-      localStorage.setItem(USER_CACHE_KEY, JSON.stringify(normalizedUser));
+      if (userResponse.ok) {
+        const responseData = await safeJsonObject<AuthApiResponse>(
+          userResponse,
+          {}
+        );
+
+        // ignore if outdated
+        if (requestId !== currentRequest.current) return;
+
+        const userData = responseData.profile;
+        if (
+          !isRecord(userData) ||
+          typeof userData.email !== 'string' ||
+          !userData.email.trim()
+        ) {
+          console.warn('The server returned an invalid user profile.');
+          localStorage.removeItem('token');
+          localStorage.removeItem(USER_CACHE_KEY);
+          setToken(null);
+          setUser(null);
+          navigate('/auth');
+          return;
+        }
+
+        const normalizedUser = normalizeAuthUser(
+          userData,
+          userData.email,
+          1500
+        );
+
+        // final safety check
+        if (requestId !== currentRequest.current) return;
+
+        setUser(normalizedUser);
+        localStorage.setItem(USER_CACHE_KEY, JSON.stringify(normalizedUser));
+      }
+    } catch (error) {
+      if (requestId !== currentRequest.current) return;
+      console.error('Failed to verify saved authentication token:', error);
     }
-  } catch (error) {
-    if (requestId !== currentRequest.current) return;
-    console.error('Failed to verify saved authentication token:', error);
-  }
-}, [navigate, setUser]);
-  
+  }, [navigate, setUser]);
+
   useEffect(() => {
     verifyToken();
   }, [verifyToken]);
@@ -202,41 +283,24 @@ const verifyToken = useCallback(async () => {
         body: JSON.stringify({ email, password }),
       });
 
-      const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          const message = data.error || data.message || 'Login failed';
-          const err = new Error(message) as Error & { code?: string };
-          if (data.code === 'EMAIL_NOT_VERIFIED') {
-            err.code = 'EMAIL_NOT_VERIFIED';
-          }
-          throw err;
+      const data = await safeJsonObject<AuthApiResponse>(response, {});
+      if (!response.ok) {
+        const message = data.error || data.message || 'Login failed';
+        const err = new Error(message) as Error & { code?: string };
+        if (data.code === 'EMAIL_NOT_VERIFIED') {
+          err.code = 'EMAIL_NOT_VERIFIED';
         }
+        throw err;
+      }
 
+      if (typeof data.accessToken !== 'string' || !data.accessToken.trim()) {
+        throw new Error(
+          'The server returned an invalid login response. Please try again.'
+        );
+      }
+
+      const normalizedUser = normalizeAuthUser(data.user, email, 1500);
       setAuthenticatedSession(data.accessToken);
-      // Set user details in userAtom based on the new User type
-      const normalizedUser: User = {
-        id: data.user?.id || data.user?._id || undefined,
-        email: data.user?.email || email,
-        displayName: data.user?.displayName || 'User',
-        bio: data.user?.bio || '',
-        rating: data.user?.rating || 1500,
-        rd: data.user?.rd || 350, // Default Glicko-2 RD value
-        volatility: data.user?.volatility || 0.06, // Default Glicko-2 volatility
-        lastRatingUpdate:
-          data.user?.lastRatingUpdate || new Date().toISOString(),
-        avatarUrl:
-          data.user?.avatarUrl || DEFAULT_AVATAR_URL,
-        twitter: data.user?.twitter || undefined,
-        instagram: data.user?.instagram || undefined,
-        linkedin: data.user?.linkedin || undefined,
-        password: '', // Password should not be stored in client-side state
-        nickname: data.user?.nickname || 'User',
-        isVerified: data.user?.isVerified || false,
-        verificationCode: data.user?.verificationCode || undefined,
-        resetPasswordCode: data.user?.resetPasswordCode || undefined,
-        createdAt: data.user?.createdAt || new Date().toISOString(),
-        updatedAt: data.user?.updatedAt || new Date().toISOString(),
-      };
       setUser(normalizedUser);
       localStorage.setItem(USER_CACHE_KEY, JSON.stringify(normalizedUser));
       navigate('/');
@@ -259,7 +323,7 @@ const verifyToken = useCallback(async () => {
       });
 
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
+        const data = await safeJsonObject<AuthApiResponse>(response, {});
         throw new Error(data.error || data.message || 'Signup failed');
       }
     } catch (error) {
@@ -280,37 +344,21 @@ const verifyToken = useCallback(async () => {
         body: JSON.stringify({ email, confirmationCode: code }),
       });
 
-      const data = await response.json().catch(() => ({}));
+      const data = await safeJsonObject<AuthApiResponse>(response, {});
       if (!response.ok) {
         throw new Error(data.error || data.message || 'Verification failed');
       }
 
       // User is now verified and logged in
       if (data.accessToken) {
-        setAuthenticatedSession(data.accessToken);
+        if (typeof data.accessToken !== 'string' || !data.accessToken.trim()) {
+          throw new Error(
+            'The server returned an invalid login response. Please try again.'
+          );
+        }
 
-        // Set user details
-        const normalizedUser: User = {
-          id: data.user?.id || data.user?._id || undefined,
-          email: data.user?.email || email,
-          displayName: data.user?.displayName || 'User',
-          bio: data.user?.bio || '',
-          rating: data.user?.rating || 1200,
-          rd: data.user?.rd || 350,
-          volatility: data.user?.volatility || 0.06,
-          lastRatingUpdate: data.user?.lastRatingUpdate || new Date().toISOString(),
-          avatarUrl: data.user?.avatarUrl || DEFAULT_AVATAR_URL,
-          twitter: data.user?.twitter || undefined,
-          instagram: data.user?.instagram || undefined,
-          linkedin: data.user?.linkedin || undefined,
-          password: '',
-          nickname: data.user?.nickname || 'User',
-          isVerified: true,
-          verificationCode: undefined,
-          resetPasswordCode: undefined,
-          createdAt: data.user?.createdAt || new Date().toISOString(),
-          updatedAt: data.user?.updatedAt || new Date().toISOString(),
-        };
+        const normalizedUser = normalizeAuthUser(data.user, email, 1200, true);
+        setAuthenticatedSession(data.accessToken);
         setUser(normalizedUser);
         localStorage.setItem(USER_CACHE_KEY, JSON.stringify(normalizedUser));
         navigate('/');
@@ -334,7 +382,7 @@ const verifyToken = useCallback(async () => {
       });
 
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
+        const data = await safeJsonObject<AuthApiResponse>(response, {});
         throw new Error(data.error || data.message || 'Password reset failed');
       }
     } catch (error) {
@@ -354,10 +402,12 @@ const verifyToken = useCallback(async () => {
         body: JSON.stringify({ email }),
       });
 
-      const data = await response.json();
+      const data = await safeJsonObject<AuthApiResponse>(response, {});
       if (!response.ok) {
         const message = data.error || data.message || 'Failed to resend code';
-        const err = new Error(message) as Error & { retryAfterSeconds?: number };
+        const err = new Error(message) as Error & {
+          retryAfterSeconds?: number;
+        };
         if (typeof data.retryAfterSeconds === 'number') {
           err.retryAfterSeconds = data.retryAfterSeconds;
         }
@@ -388,7 +438,7 @@ const verifyToken = useCallback(async () => {
       });
 
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
+        const data = await safeJsonObject<AuthApiResponse>(response, {});
         throw new Error(data.error || data.message || 'Password update failed');
       }
     } catch (error) {
@@ -409,34 +459,24 @@ const verifyToken = useCallback(async () => {
         body: JSON.stringify({ idToken }),
       });
 
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || data.message || 'Google login failed');
+      const data = await safeJsonObject<AuthApiResponse>(response, {});
+      if (!response.ok)
+        throw new Error(data.error || data.message || 'Google login failed');
 
+      if (typeof data.accessToken !== 'string' || !data.accessToken.trim()) {
+        throw new Error(
+          'The server returned an invalid login response. Please try again.'
+        );
+      }
+
+      const normalizedUser = normalizeAuthUser(
+        data.user,
+        'googleuser@example.com',
+        1500,
+        true,
+        'Google User'
+      );
       setAuthenticatedSession(data.accessToken);
-      // Set user details in userAtom based on the new User type
-      const normalizedUser: User = {
-        id: data.user?.id || data.user?._id || undefined,
-        email: data.user?.email || 'googleuser@example.com',
-        displayName: data.user?.displayName || 'Google User',
-        bio: data.user?.bio || '',
-        rating: data.user?.rating || 1500,
-        rd: data.user?.rd || 350,
-        volatility: data.user?.volatility || 0.06,
-        lastRatingUpdate:
-          data.user?.lastRatingUpdate || new Date().toISOString(),
-        avatarUrl:
-          data.user?.avatarUrl || DEFAULT_AVATAR_URL,
-        twitter: data.user?.twitter || undefined,
-        instagram: data.user?.instagram || undefined,
-        linkedin: data.user?.linkedin || undefined,
-        password: '',
-        nickname: data.user?.nickname || 'Google User',
-        isVerified: data.user?.isVerified || true, // Google login often implies verified
-        verificationCode: data.user?.verificationCode || undefined,
-        resetPasswordCode: data.user?.resetPasswordCode || undefined,
-        createdAt: data.user?.createdAt || new Date().toISOString(),
-        updatedAt: data.user?.updatedAt || new Date().toISOString(),
-      };
       setUser(normalizedUser);
       localStorage.setItem(USER_CACHE_KEY, JSON.stringify(normalizedUser));
       console.log('User after Google login:', data.user);

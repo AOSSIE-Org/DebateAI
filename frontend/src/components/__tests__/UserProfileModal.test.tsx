@@ -51,6 +51,20 @@ describe('UserProfileModal', () => {
     expect(screen.getByText('Not following anyone yet')).toBeInTheDocument();
   });
 
+  it('does not render follower fields with invalid types', async () => {
+    defaultRoutes([
+      {
+        match: '/users/target/followers',
+        body: { followers: [{ id: 'f1', displayName: { invalid: true } }] },
+      },
+    ]);
+    renderModal();
+
+    expect(await screen.findByText('Asha')).toBeInTheDocument();
+    expect(screen.getByText('No followers yet')).toBeInTheDocument();
+    expect(screen.queryByText('[object Object]')).not.toBeInTheDocument();
+  });
+
   it('shows an error when the profile cannot be loaded', async () => {
     mockFetch([{ match: '/user/fetchprofile', status: 500, body: { error: 'boom' } }]);
     renderModal();

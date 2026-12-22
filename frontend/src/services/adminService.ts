@@ -1,4 +1,9 @@
 import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
+interface ApiError {
+  error?: string;
+  message?: string;
+}
 const baseURL =
   config.baseUrl ??
   (import.meta.env.DEV ? "http://localhost:1313" : undefined);
@@ -76,7 +81,7 @@ export interface AdminActionLog {
   userAgent: string;
   deviceInfo: string;
   timestamp: string;
-  details?: Record<string, any>;
+  details?: Record<string, unknown>;
 }
 
 // Admin Authentication
@@ -86,31 +91,61 @@ export const adminLogin = async (
   password: string
 ): Promise<AdminAuthResponse> => {
   const response = await fetch(`${baseURL}/admin/login`, {
-    method: 'POST',
+    method: "POST",
     headers: {
-      'Content-Type': 'application/json',
+      "Content-Type": "application/json",
     },
     body: JSON.stringify({ email, password }),
   });
+
   if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.error || 'Failed to login');
+    const error = await safeJsonObject<ApiError>(response, {});
+    throw new Error(error.error || error.message || "Failed to login");
   }
-  return response.json();
+
+  const data = await safeJsonObject<AdminAuthResponse>(response, {
+    message: "",
+    accessToken: "",
+    admin: {} as Admin,
+  });
+
+  if (
+    typeof data.accessToken !== "string" ||
+    !data.accessToken ||
+    !data.admin ||
+    typeof data.admin !== "object" ||
+    typeof data.admin.id !== "string"
+  ) {
+    throw new Error("Invalid admin login response from server");
+  }
+
+  return data;
 };
 
 // Analytics
 export const getAnalytics = async (token: string): Promise<Analytics> => {
   const response = await fetch(`${baseURL}/admin/analytics`, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
+    method: "GET",
+    headers: { Authorization: `Bearer ${token}` },
   });
+
   if (!response.ok) {
-    throw new Error('Failed to fetch analytics');
+    throw new Error("Failed to fetch analytics");
   }
-  return response.json();
+
+  const data = await safeJsonObject<Analytics>(response, {} as Analytics);
+
+  if (
+    typeof data.totalDebates !== "number" ||
+    typeof data.activeUsers !== "number" ||
+    typeof data.totalComments !== "number" ||
+    typeof data.totalUsers !== "number" ||
+    typeof data.timestamp !== "string"
+  ) {
+    throw new Error("Invalid analytics response from server");
+  }
+
+  return data;
 };
 
 export const getAnalyticsHistory = async (
@@ -120,16 +155,25 @@ export const getAnalyticsHistory = async (
   const response = await fetch(
     `${baseURL}/admin/analytics/history?days=${days}`,
     {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
     }
   );
+
   if (!response.ok) {
-    throw new Error('Failed to fetch analytics history');
+    throw new Error("Failed to fetch analytics history");
   }
-  return response.json();
+
+  const data = await safeJsonObject<{
+    snapshots?: AnalyticsSnapshot[];
+    days?: number;
+  }>(response, {});
+
+  if (!Array.isArray(data.snapshots) || typeof data.days !== "number") {
+    throw new Error("Invalid analytics history response from server");
+  }
+
+  return { snapshots: data.snapshots, days: data.days };
 };
 
 // Debates
@@ -141,16 +185,37 @@ export const getDebates = async (
   const response = await fetch(
     `${baseURL}/admin/debates?page=${page}&limit=${limit}`,
     {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
     }
   );
+
   if (!response.ok) {
-    throw new Error('Failed to fetch debates');
+    throw new Error("Failed to fetch debates");
   }
-  return response.json();
+
+  const data = await safeJsonObject<{
+    debates?: unknown;
+    total?: unknown;
+    page?: unknown;
+    limit?: unknown;
+  }>(response, {});
+
+  if (
+    !Array.isArray(data.debates) ||
+    typeof data.total !== "number" ||
+    typeof data.page !== "number" ||
+    typeof data.limit !== "number"
+  ) {
+    throw new Error("Invalid debates response from server");
+  }
+
+  return {
+    debates: data.debates as Debate[],
+    total: data.total,
+    page: data.page,
+    limit: data.limit,
+  };
 };
 
 export const deleteDebate = async (
@@ -194,16 +259,37 @@ export const getComments = async (
   const response = await fetch(
     `${baseURL}/admin/comments?page=${page}&limit=${limit}`,
     {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
     }
   );
+
   if (!response.ok) {
-    throw new Error('Failed to fetch comments');
+    throw new Error("Failed to fetch comments");
   }
-  return response.json();
+
+  const data = await safeJsonObject<{
+    comments?: unknown;
+    total?: unknown;
+    page?: unknown;
+    limit?: unknown;
+  }>(response, {});
+
+  if (
+    !Array.isArray(data.comments) ||
+    typeof data.total !== "number" ||
+    typeof data.page !== "number" ||
+    typeof data.limit !== "number"
+  ) {
+    throw new Error("Invalid comments response from server");
+  }
+
+  return {
+    comments: data.comments as Comment[],
+    total: data.total,
+    page: data.page,
+    limit: data.limit,
+  };
 };
 
 export const deleteComment = async (
@@ -248,19 +334,45 @@ export const getAdminActionLogs = async (
   token: string,
   page: number = 1,
   limit: number = 50
-): Promise<{ logs: AdminActionLog[]; total: number; page: number; limit: number }> => {
+): Promise<{
+  logs: AdminActionLog[];
+  total: number;
+  page: number;
+  limit: number;
+}> => {
   const response = await fetch(
     `${baseURL}/admin/logs?page=${page}&limit=${limit}`,
     {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
     }
   );
+
   if (!response.ok) {
-    throw new Error('Failed to fetch admin logs');
+    throw new Error("Failed to fetch admin logs");
   }
-  return response.json();
+
+  const data = await safeJsonObject<{
+    logs?: unknown;
+    total?: unknown;
+    page?: unknown;
+    limit?: unknown;
+  }>(response, {});
+
+  if (
+    !Array.isArray(data.logs) ||
+    typeof data.total !== "number" ||
+    typeof data.page !== "number" ||
+    typeof data.limit !== "number"
+  ) {
+    throw new Error("Invalid admin logs response from server");
+  }
+
+  return {
+    logs: data.logs as AdminActionLog[],
+    total: data.total,
+    page: data.page,
+    limit: data.limit,
+  };
 };
 

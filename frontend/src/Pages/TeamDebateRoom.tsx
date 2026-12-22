@@ -1,4 +1,6 @@
 import config from "../config/config";
+import { safeJsonObject } from "@/utils/safeJson";
+import { isDebateJudgment } from "@/utils/debateValidation";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAtom } from "jotai";
@@ -1994,13 +1996,24 @@ const TeamDebateRoom: React.FC = () => {
         body: JSON.stringify(payload),
       });
       if (!response.ok) {
-        const errorBody: { error?: string } = await response.json();
+        const errorBody = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
         throw new Error(
-          errorBody.error || `Transcript submission failed (${response.status})`
+          errorBody.error ||
+            errorBody.message ||
+            `Transcript submission failed (${response.status})`
         );
       }
 
-      let result: { message?: string; result?: string } = await response.json();
+      let result = await safeJsonObject<{
+        message?: unknown;
+        result?: unknown;
+      }>(response, {});
+      if (typeof result.message !== "string") {
+        throw new Error("The server returned an invalid judgment response.");
+      }
       const deadline = Date.now() + 150_000;
       while (
         result.message !== "Debate judged" &&
@@ -2031,17 +2044,26 @@ const TeamDebateRoom: React.FC = () => {
         if (!resultResponse.ok) {
           throw new Error(`Could not retrieve the AI judgment (${resultResponse.status})`);
         }
-        result = await resultResponse.json();
+        result = await safeJsonObject<{
+          message?: unknown;
+          result?: unknown;
+        }>(resultResponse, {});
+        if (typeof result.message !== "string") {
+          throw new Error("The server returned an invalid judgment response.");
+        }
       }
 
       if (result.message !== "Debate judged" && result.message !== "Debate already judged") {
         throw new Error("The AI judge is taking longer than expected. Please reopen this debate shortly to check for results.");
       }
-      if (!result.result) {
+      if (typeof result.result !== "string" || !result.result.trim()) {
         throw new Error("The AI judge returned an empty result.");
       }
       const jsonString = extractJSON(result.result);
-      const judgment: JudgmentData = JSON.parse(jsonString);
+      const judgment: unknown = JSON.parse(jsonString);
+      if (!isDebateJudgment(judgment)) {
+        throw new Error("The AI judge returned an invalid result.");
+      }
       setJudgmentData(judgment);
       setPopup({ show: false, message: "" });
       setShowJudgment(true);

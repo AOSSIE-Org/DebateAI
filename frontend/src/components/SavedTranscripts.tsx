@@ -1,4 +1,5 @@
 import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
 import React, { useState, useEffect, useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -161,8 +162,13 @@ const SavedTranscripts: React.FC<SavedTranscriptsProps> = ({ className }) => {
       });
 
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || 'Failed to create post');
+        const errorData = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
+        throw new Error(
+          errorData.error || errorData.message || 'Failed to create post'
+        );
       }
 
       alert(

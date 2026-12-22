@@ -1,4 +1,5 @@
 import config from "../config/config";
+import { safeJson, safeJsonObject } from "../utils/safeJson";
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
@@ -19,6 +20,7 @@ const baseURL = config.baseUrl || 'http://localhost:1313';
 const RoomBrowser: React.FC = () => {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
 
   const fetchRooms = async () => {
@@ -32,23 +34,63 @@ const RoomBrowser: React.FC = () => {
         },
       });
       if (!response.ok) {
-        setLoading(false);
-        return;
+        throw new Error(`Failed to load rooms (${response.status})`);
       }
-      const data = await response.json();
-      if (!data || !Array.isArray(data)) {
-        setRooms([]);
-        return;
+      const data = await safeJson<unknown>(response, null);
+      if (!Array.isArray(data)) {
+        throw new Error('The server returned an invalid rooms response.');
       }
 
-      // Ensure each room has participants as an array
-      const normalizedRooms = data.map((room: Room) => ({
-        ...room,
-        participants: room.participants ?? [],
-      }));
+      const normalizedRooms = data.map((value: unknown): Room => {
+        if (
+          typeof value !== 'object' ||
+          value === null ||
+          Array.isArray(value)
+        ) {
+          throw new Error('The server returned an invalid room.');
+        }
+        const room = value as Record<string, unknown>;
+        if (
+          typeof room.id !== 'string' ||
+          !room.id.trim() ||
+          (room.type !== 'public' &&
+            room.type !== 'private' &&
+            room.type !== 'invite')
+        ) {
+          throw new Error('The server returned an invalid room.');
+        }
+        const participants =
+          room.participants == null ? [] : room.participants;
+        if (
+          !Array.isArray(participants) ||
+          !participants.every(
+            (participant) =>
+              typeof participant === 'object' &&
+              participant !== null &&
+              !Array.isArray(participant) &&
+              typeof participant.id === 'string' &&
+              typeof participant.username === 'string' &&
+              typeof participant.elo === 'number'
+          )
+        ) {
+          throw new Error('The server returned invalid room participants.');
+        }
+        return {
+          id: room.id,
+          type: room.type,
+          participants: participants as Participant[],
+        };
+      });
 
       setRooms(normalizedRooms);
-    } catch (error) {
+      setError(null);
+    } catch (fetchError) {
+      console.error('Error fetching rooms:', fetchError);
+      setError(
+        fetchError instanceof Error
+          ? fetchError.message
+          : 'Failed to load rooms.'
+      );
     } finally {
       setLoading(false);
     }
@@ -74,12 +116,24 @@ const RoomBrowser: React.FC = () => {
         }
       );
       if (!response.ok) {
-        alert(`Failed to join room ${roomId}.`);
+        const errorData = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
+        alert(
+          errorData.error ||
+            errorData.message ||
+            `Failed to join room ${roomId} (${response.status}).`
+        );
         return;
       }
       navigate(`/debate-room/${roomId}`);
     } catch (error) {
-      alert('An error occurred while joining the match.');
+      alert(
+        error instanceof Error
+          ? error.message
+          : 'An error occurred while joining the match.'
+      );
     }
   };
 
@@ -101,6 +155,8 @@ const RoomBrowser: React.FC = () => {
       </h2>
       {loading ? (
         <p className='text-center text-foreground'>Loading rooms...</p>
+      ) : error ? (
+        <p className='text-center text-destructive'>{error}</p>
       ) : rooms.length === 0 ? (
         <p className='text-center text-foreground'>
           No rooms available at the moment.

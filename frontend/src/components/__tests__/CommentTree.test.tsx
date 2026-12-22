@@ -66,6 +66,21 @@ describe('CommentTree', () => {
     expect(await screen.findByText('No comments yet. Be the first to comment!')).toBeInTheDocument();
   });
 
+  it('rejects comments with malformed identifiers without crashing', async () => {
+    routes(() => [
+      {
+        id: 'c1',
+        transcriptId: 't1',
+        userId: { toString: 'not callable' },
+        content: 'Malformed comment',
+      },
+    ]);
+    renderTree();
+
+    expect(await screen.findByText('Failed to load comments')).toBeInTheDocument();
+    expect(screen.queryByText('Malformed comment')).not.toBeInTheDocument();
+  });
+
   it('asks logged-out users to sign in', async () => {
     userState.value = { user: null };
     routes(() => []);

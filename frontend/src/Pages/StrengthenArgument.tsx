@@ -1,4 +1,5 @@
 import config from "../config/config";
+import { safeJsonObject } from "@/utils/safeJson";
 import React, { useState, useEffect } from "react";
 import {
   Card,
@@ -33,11 +34,6 @@ interface WeakStatement {
   topic: string;
   stance: string;
   text: string;
-}
-
-interface Evaluation {
-  pointsEarned: number;
-  feedback: string;
 }
 
 interface Notification {
@@ -124,15 +120,41 @@ const StrengthenArgument: React.FC = () => {
           Accept: "application/json",
         },
       });
-      const text = await response.text();
       if (!response.ok) {
-        throw new Error(`Server error (Status: ${response.status}): ${text || "Unknown error"}`);
+        const error = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
+        throw new Error(
+          error.error ||
+            error.message ||
+            `Server error (Status: ${response.status})`
+        );
       }
-      const data: WeakStatement = JSON.parse(text);
-      if (!data.id || !data.text || !data.topic || !data.stance) {
+      const data = await safeJsonObject<{
+        id?: unknown;
+        text?: unknown;
+        topic?: unknown;
+        stance?: unknown;
+      }>(response, {});
+      if (
+        typeof data.id !== "string" ||
+        !data.id ||
+        typeof data.text !== "string" ||
+        !data.text ||
+        typeof data.topic !== "string" ||
+        !data.topic ||
+        typeof data.stance !== "string" ||
+        !data.stance
+      ) {
         throw new Error("Invalid response format: missing fields");
       }
-      setWeakStatement(data);
+      setWeakStatement({
+        id: data.id,
+        text: data.text,
+        topic: data.topic,
+        stance: data.stance,
+      });
       setCurrentStep(2);
     } catch (err: any) {
       const errorMessage = err.message.includes("invalid character")
@@ -169,11 +191,27 @@ const StrengthenArgument: React.FC = () => {
           userResponse,
         }),
       });
-      const text = await response.text();
       if (!response.ok) {
-        throw new Error(`Server error (Status: ${response.status}): ${text || "Unknown error"}`);
+        const error = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
+        throw new Error(
+          error.error ||
+            error.message ||
+            `Server error (Status: ${response.status})`
+        );
       }
-      const data: Evaluation = JSON.parse(text);
+      const data = await safeJsonObject<{
+        feedback?: unknown;
+        pointsEarned?: unknown;
+      }>(response, {});
+      if (
+        typeof data.feedback !== "string" ||
+        typeof data.pointsEarned !== "number"
+      ) {
+        throw new Error("Invalid evaluation response from the server.");
+      }
       setFeedback(data.feedback);
       setScore(data.pointsEarned);
       setShowModal(true);

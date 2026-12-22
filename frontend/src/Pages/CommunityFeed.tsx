@@ -1,4 +1,5 @@
 import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
 import React, { useState, useEffect, useCallback } from "react";
 import { useUser } from "../hooks/useUser";
 import CommentTree from "../components/CommentTree";
@@ -236,11 +237,41 @@ const CommunityFeed: React.FC = () => {
       const normalizedId = normalizeObjectId(raw.id);
 
       const rawTranscript = raw.transcript;
+      if (
+        rawTranscript !== undefined &&
+        rawTranscript !== null &&
+        (typeof rawTranscript !== "object" || Array.isArray(rawTranscript))
+      ) {
+        throw new Error("The server returned an invalid transcript.");
+      }
       const transcriptMessages: RawTranscriptMessage[] = Array.isArray(
         rawTranscript?.messages
       )
         ? rawTranscript.messages ?? []
         : [];
+      if (
+        !transcriptMessages.every(
+          (message) =>
+            typeof message === "object" &&
+            message !== null &&
+            !Array.isArray(message) &&
+            typeof message.sender === "string" &&
+            typeof message.text === "string"
+        )
+      ) {
+        throw new Error("The server returned invalid transcript messages.");
+      }
+      if (
+        rawTranscript?.transcripts !== undefined &&
+        (typeof rawTranscript.transcripts !== "object" ||
+          rawTranscript.transcripts === null ||
+          Array.isArray(rawTranscript.transcripts) ||
+          !Object.values(rawTranscript.transcripts).every(
+            (text) => typeof text === "string"
+          ))
+      ) {
+        throw new Error("The server returned invalid transcript summaries.");
+      }
 
       const transcriptData: TranscriptData | undefined = rawTranscript
         ? {
@@ -295,11 +326,22 @@ const CommunityFeed: React.FC = () => {
         throw new Error("Failed to fetch feed");
       }
 
-      const data = (await response.json()) as { posts?: RawPost[] };
+      const data = await safeJsonObject<{ posts?: unknown }>(response, {});
+      if (
+        !Array.isArray(data.posts) ||
+        !data.posts.every(
+          (post) =>
+            typeof post === "object" &&
+            post !== null &&
+            !Array.isArray(post)
+        )
+      ) {
+        throw new Error("The server returned an invalid feed response.");
+      }
 
-      const normalizedPosts: Post[] = Array.isArray(data.posts)
-        ? data.posts.map((raw) => normalizePost(raw))
-        : [];
+      const normalizedPosts: Post[] = (data.posts as RawPost[]).map((raw) =>
+        normalizePost(raw)
+      );
 
       // Fetch follow status for each post if user is logged in
       if (token && normalizedPosts.length > 0 && userId) {
@@ -320,9 +362,26 @@ const CommunityFeed: React.FC = () => {
                     }
                   );
                   if (followResponse.ok) {
-                    const followData =
-                      (await followResponse.json()) as FollowResponse;
-                    const following = followData.following || [];
+                    const followData = await safeJsonObject<{
+                      following?: unknown;
+                    }>(followResponse, {});
+                    if (
+                      !Array.isArray(followData.following) ||
+                      !followData.following.every(
+                        (entry) =>
+                          typeof entry === "object" &&
+                          entry !== null &&
+                          !Array.isArray(entry) &&
+                          typeof entry.id === "string"
+                      )
+                    ) {
+                      throw new Error(
+                        "The server returned an invalid following response."
+                      );
+                    }
+                    const following = followData.following as NonNullable<
+                      FollowResponse["following"]
+                    >;
                     isFollowing = following.some((f) => f.id === post.userId);
                   }
                 } catch (err) {
@@ -381,9 +440,13 @@ const CommunityFeed: React.FC = () => {
       });
 
       if (!response.ok) {
-        const errorData = (await response.json()) as { error?: string };
+        const errorData = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
         throw new Error(
           errorData.error ||
+            errorData.message ||
             `Failed to ${isFollowing ? "unfollow" : "follow"} user`
         );
       }
@@ -427,10 +490,13 @@ const CommunityFeed: React.FC = () => {
       });
 
       if (!response.ok) {
-        const errorData = await response
-          .json()
-          .catch(() => ({} as { error?: string }));
-        throw new Error(errorData.error || "Failed to delete post");
+        const errorData = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
+        throw new Error(
+          errorData.error || errorData.message || "Failed to delete post"
+        );
       }
 
       setPosts((prevPosts) => prevPosts.filter((post) => post.id !== postId));

@@ -8,7 +8,11 @@ vi.mock('../RoomBrowser', () => ({ default: () => <div>room browser</div> }));
 vi.mock('../Matchmaking', () => ({ default: () => <div>matchmaking panel</div> }));
 
 const jsonResponse = (body: unknown, ok = true) =>
-  ({ ok, status: ok ? 200 : 400, json: async () => body }) as Response;
+  ({
+    ok,
+    status: ok ? 200 : 400,
+    text: async () => JSON.stringify(body),
+  }) as Response;
 
 function renderPopup(onClose = vi.fn()) {
   render(
@@ -46,6 +50,20 @@ describe('DebatePopup', () => {
     expect(await screen.findByText('debate room page')).toBeInTheDocument();
     expect(onClose).toHaveBeenCalled();
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ type: 'public' });
+  });
+
+  it('does not navigate when a successful room response is malformed', async () => {
+    const alertMock = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(null)));
+    const onClose = renderPopup();
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'Create Room' })[1]);
+
+    expect(alertMock).toHaveBeenCalledWith(
+      'The server returned an invalid room response.'
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByText('debate room page')).toBeNull();
   });
 
   it('joins a room by trimmed code', async () => {

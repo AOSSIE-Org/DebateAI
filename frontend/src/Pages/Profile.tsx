@@ -1,6 +1,7 @@
-import config from "../config/config";
 "use client";
 
+import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
 import React, { useState, useEffect, useRef } from "react";
 import {
   Card,
@@ -147,6 +148,25 @@ interface FollowUser {
   displayName?: string;
   email?: string;
   avatarUrl?: string;
+}
+
+function isFollowUser(value: unknown): value is FollowUser {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value)
+  ) {
+    return false;
+  }
+  const entry = value as Record<string, unknown>;
+  return (
+    (typeof entry.id === "string" || typeof entry._id === "string") &&
+    Boolean(entry.id || entry._id) &&
+    (entry.displayName === undefined ||
+      typeof entry.displayName === "string") &&
+    (entry.email === undefined || typeof entry.email === "string") &&
+    (entry.avatarUrl === undefined || typeof entry.avatarUrl === "string")
+  );
 }
 
 const socialValidation: Record<string, { pattern: RegExp; maxLength: number }> = {
@@ -637,8 +657,19 @@ const Profile: React.FC = () => {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         if (response.ok) {
-          const data = await response.json();
-          setFollowers(data.followers || []);
+          const data = await safeJsonObject<{ followers?: unknown }>(
+            response,
+            {}
+          );
+          if (
+            !Array.isArray(data.followers) ||
+            !data.followers.every(isFollowUser)
+          ) {
+            throw new Error("The server returned an invalid followers response.");
+          }
+          setFollowers(data.followers);
+        } else {
+          throw new Error(`Failed to fetch followers (${response.status})`);
         }
       } catch (err) {
         console.error("Error fetching followers:", err);
@@ -656,8 +687,19 @@ const Profile: React.FC = () => {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         if (response.ok) {
-          const data = await response.json();
-          setFollowing(data.following || []);
+          const data = await safeJsonObject<{ following?: unknown }>(
+            response,
+            {}
+          );
+          if (
+            !Array.isArray(data.following) ||
+            !data.following.every(isFollowUser)
+          ) {
+            throw new Error("The server returned an invalid following response.");
+          }
+          setFollowing(data.following);
+        } else {
+          throw new Error(`Failed to fetch following (${response.status})`);
         }
       } catch (err) {
         console.error("Error fetching following:", err);
