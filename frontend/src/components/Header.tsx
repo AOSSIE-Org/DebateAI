@@ -69,9 +69,13 @@ function Header() {
 
   const fetchNotifications = async () => {
     if (user) {
-      const data = await getNotifications();
-      setNotifications(data);
-      setUnreadCount(data.filter(n => !n.isRead).length);
+      try {
+        const data = await getNotifications();
+        setNotifications(data);
+        setUnreadCount(data.filter(n => !n.isRead).length);
+      } catch (error) {
+        console.error("Error fetching notifications:", error);
+      }
     }
   };
 
@@ -84,11 +88,15 @@ function Header() {
 
   const handleNotificationClick = async (notification: Notification) => {
     if (!notification.isRead) {
-      await markNotificationAsRead(notification.id);
-      setNotifications(prev => 
-        prev.map(n => n.id === notification.id ? { ...n, isRead: true } : n)
-      );
-      setUnreadCount(prev => Math.max(0, prev - 1));
+      try {
+        await markNotificationAsRead(notification.id);
+        setNotifications(prev =>
+          prev.map(n => n.id === notification.id ? { ...n, isRead: true } : n)
+        );
+        setUnreadCount(prev => Math.max(0, prev - 1));
+      } catch (error) {
+        console.error("Error marking notification as read:", error);
+      }
     }
     
     if (notification.link) {
@@ -99,19 +107,27 @@ function Header() {
 
   const handleDeleteNotification = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    await deleteNotification(id);
-    setNotifications(prev => prev.filter(n => n.id !== id));
-    // Update unread count if the deleted notification was unread
-    const notification = notifications.find(n => n.id === id);
-    if (notification && !notification.isRead) {
-      setUnreadCount(prev => Math.max(0, prev - 1));
+    try {
+      await deleteNotification(id);
+      setNotifications(prev => prev.filter(n => n.id !== id));
+      // Update unread count if the deleted notification was unread
+      const notification = notifications.find(n => n.id === id);
+      if (notification && !notification.isRead) {
+        setUnreadCount(prev => Math.max(0, prev - 1));
+      }
+    } catch (error) {
+      console.error("Error deleting notification:", error);
     }
   };
 
   const handleMarkAllRead = async () => {
-    await markAllNotificationsAsRead();
-    setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
-    setUnreadCount(0);
+    try {
+      await markAllNotificationsAsRead();
+      setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+      setUnreadCount(0);
+    } catch (error) {
+      console.error("Error marking notifications as read:", error);
+    }
   };
 
   /**

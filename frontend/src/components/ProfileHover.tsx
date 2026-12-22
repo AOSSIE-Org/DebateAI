@@ -1,4 +1,5 @@
 import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Card, CardContent } from '@/components/ui/card';
@@ -58,10 +59,33 @@ const ProfileHover: React.FC<ProfileHoverProps> = ({
       });
 
       if (response.ok) {
-        const data = await response.json();
+        const data = await safeJsonObject<{
+          profile?: {
+            id?: unknown;
+            displayName?: string;
+            email?: string;
+            bio?: string;
+            rating?: number;
+            avatarUrl?: string;
+          };
+          id?: unknown;
+          displayName?: string;
+          email?: string;
+          bio?: string;
+          rating?: number;
+          avatarUrl?: string;
+        }>(response, {});
         console.log('[ProfileHover] Profile response:', data);
         // Verify the returned profile matches the requested userId
-        const returnedUserId = String(data.profile?.id || data.id || '').trim();
+        const profile =
+          typeof data.profile === 'object' &&
+          data.profile !== null &&
+          !Array.isArray(data.profile)
+            ? data.profile
+            : undefined;
+        const candidateId = profile?.id ?? data.id;
+        const returnedUserId =
+          typeof candidateId === 'string' ? candidateId.trim() : '';
         const requestedUserId = normalizedUserId;
         
         // Only update if userId hasn't changed during fetch
@@ -69,11 +93,28 @@ const ProfileHover: React.FC<ProfileHoverProps> = ({
           console.log('[ProfileHover] Profile matches! Setting profile for userId:', requestedUserId);
           setProfile({
             id: returnedUserId,
-            displayName: data.profile?.displayName || data.displayName || 'User',
-            email: data.profile?.email || data.email || '',
-            bio: data.profile?.bio || data.bio || '',
-            rating: data.profile?.rating || data.rating || 1500,
-            avatarUrl: data.profile?.avatarUrl || data.avatarUrl || defaultAvatar,
+            displayName:
+              (typeof profile?.displayName === 'string' &&
+                profile.displayName) ||
+              (typeof data.displayName === 'string' && data.displayName) ||
+              'User',
+            email:
+              (typeof profile?.email === 'string' && profile.email) ||
+              (typeof data.email === 'string' && data.email) ||
+              '',
+            bio:
+              (typeof profile?.bio === 'string' && profile.bio) ||
+              (typeof data.bio === 'string' && data.bio) ||
+              '',
+            rating:
+              (typeof profile?.rating === 'number' && profile.rating) ||
+              (typeof data.rating === 'number' && data.rating) ||
+              1500,
+            avatarUrl:
+              (typeof profile?.avatarUrl === 'string' &&
+                profile.avatarUrl) ||
+              (typeof data.avatarUrl === 'string' && data.avatarUrl) ||
+              defaultAvatar,
           });
         } else if (returnedUserId !== requestedUserId) {
           console.error('[ProfileHover] Profile userId MISMATCH!', { 
@@ -83,7 +124,10 @@ const ProfileHover: React.FC<ProfileHoverProps> = ({
           });
         }
       } else {
-        const errorData = await response.json().catch(() => ({}));
+        const errorData = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
         console.error('[ProfileHover] Failed to fetch profile:', response.status, errorData);
       }
     } catch (err) {

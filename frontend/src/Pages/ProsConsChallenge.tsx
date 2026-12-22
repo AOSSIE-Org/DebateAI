@@ -1,4 +1,5 @@
 import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
 import React, { useState, useEffect } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
@@ -51,8 +52,19 @@ const ProsConsChallenge: React.FC = () => {
           "Content-Type": "application/json",
         },
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Failed to fetch topic");
+      const data = await safeJsonObject<{
+        topic?: unknown;
+        error?: string;
+        message?: string;
+      }>(response, {});
+      if (!response.ok) {
+        throw new Error(
+          data.error || data.message || "Failed to fetch topic"
+        );
+      }
+      if (typeof data.topic !== "string" || !data.topic.trim()) {
+        throw new Error("The server returned an invalid debate topic.");
+      }
       setTopic(data.topic);
       setCurrentStep(2);
     } catch (err: any) {
@@ -93,9 +105,41 @@ const ProsConsChallenge: React.FC = () => {
         },
         body: JSON.stringify({ topic, pros: validPros, cons: validCons }),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Failed to evaluate arguments");
-      setEvaluation(data);
+      const data = await safeJsonObject<{
+        pros?: unknown;
+        cons?: unknown;
+        score?: unknown;
+        error?: string;
+        message?: string;
+      }>(response, {});
+      if (!response.ok) {
+        throw new Error(
+          data.error || data.message || "Failed to evaluate arguments"
+        );
+      }
+      const isEvaluationList = (value: unknown): value is ArgumentEvaluation[] =>
+        Array.isArray(value) &&
+        value.every(
+          (item) =>
+            typeof item === "object" &&
+            item !== null &&
+            !Array.isArray(item) &&
+            typeof item.score === "number" &&
+            typeof item.feedback === "string" &&
+            typeof item.counter === "string"
+        );
+      if (
+        !isEvaluationList(data.pros) ||
+        !isEvaluationList(data.cons) ||
+        typeof data.score !== "number"
+      ) {
+        throw new Error("The server returned an invalid argument evaluation.");
+      }
+      setEvaluation({
+        pros: data.pros,
+        cons: data.cons,
+        score: data.score,
+      });
       setCurrentStep(3);
     } catch (err: any) {
       setError(err.message);

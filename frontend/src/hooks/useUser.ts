@@ -1,4 +1,5 @@
 import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
 import { useEffect, useContext } from "react";
 import { useAtom } from "jotai";
 import { userAtom } from "../state/userAtom";
@@ -47,44 +48,61 @@ export const useUser = () => {
           throw new Error(`Fetch profile failed with status ${response.status}`);
         }
 
-        const userData = await response.json();
-        const profile = userData.profile || {};
+        const userData = await safeJsonObject<
+          Record<string, unknown> & { profile?: unknown }
+        >(response, {});
+        let profile: Record<string, unknown> = {};
+        if (userData.profile !== undefined) {
+          if (
+            typeof userData.profile !== "object" ||
+            userData.profile === null ||
+            Array.isArray(userData.profile)
+          ) {
+            throw new Error("Invalid profile response from the server.");
+          }
+          profile = userData.profile as Record<string, unknown>;
+        }
+        const readValue = (key: string) => profile[key] ?? userData[key];
+        const readString = (key: string, fallback: string) => {
+          const value = readValue(key);
+          return typeof value === "string" ? value : fallback;
+        };
+        const readOptionalString = (key: string) => {
+          const value = readValue(key);
+          return typeof value === "string" ? value : undefined;
+        };
+        const readNumber = (key: string, fallback: number) => {
+          const value = readValue(key);
+          return typeof value === "number" ? value : fallback;
+        };
+        const email = readValue("email");
+        if (typeof email !== "string" || !email.trim()) {
+          throw new Error("Invalid profile response from the server.");
+        }
 
         const normalizedUser = {
-          id:
-            profile.id ||
-            profile._id ||
-            userData.id ||
-            userData._id ||
-            "",
-          email: profile.email || userData.email || "",
-          displayName:
-            profile.displayName ||
-            userData.displayName ||
-            "User",
-          bio: profile.bio || userData.bio || "",
-          rating:
-            profile.rating ||
-            userData.rating ||
-            DEFAULT_RATING,
-          rd: userData.rd || DEFAULT_RD,
-          volatility: userData.volatility || DEFAULT_VOLATILITY,
-          lastRatingUpdate:
-            userData.lastRatingUpdate || new Date().toISOString(),
-          avatarUrl:
-            profile.avatarUrl ||
-            userData.avatarUrl ||
-            DEFAULT_AVATAR_URL,
-          twitter: profile.twitter || userData.twitter,
-          instagram: profile.instagram || userData.instagram,
-          linkedin: profile.linkedin || userData.linkedin,
+          id: readOptionalString("id") || readOptionalString("_id"),
+          email,
+          displayName: readString("displayName", "User"),
+          bio: readString("bio", ""),
+          rating: readNumber("rating", DEFAULT_RATING),
+          rd: readNumber("rd", DEFAULT_RD),
+          volatility: readNumber("volatility", DEFAULT_VOLATILITY),
+          lastRatingUpdate: readString(
+            "lastRatingUpdate",
+            new Date().toISOString()
+          ),
+          avatarUrl: readString("avatarUrl", DEFAULT_AVATAR_URL),
+          twitter: readOptionalString("twitter"),
+          instagram: readOptionalString("instagram"),
+          linkedin: readOptionalString("linkedin"),
           password: "",
-          nickname: userData.nickname || "User",
-          isVerified: userData.isVerified || false,
-          verificationCode: userData.verificationCode,
-          resetPasswordCode: userData.resetPasswordCode,
-          createdAt: userData.createdAt || new Date().toISOString(),
-          updatedAt: userData.updatedAt || new Date().toISOString(),
+          nickname: readString("nickname", "User"),
+          isVerified: readValue("isVerified") === true,
+          verificationCode: readOptionalString("verificationCode"),
+          resetPasswordCode: readOptionalString("resetPasswordCode"),
+          createdAt: readString("createdAt", new Date().toISOString()),
+          updatedAt: readString("updatedAt", new Date().toISOString()),
         };
 
         setUser(normalizedUser);

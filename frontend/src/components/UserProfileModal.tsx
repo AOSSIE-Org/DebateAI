@@ -1,4 +1,5 @@
 import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
 import React, { useState, useEffect } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -18,6 +19,33 @@ interface UserProfile {
   avatarUrl?: string;
 }
 
+interface FollowUser {
+  id?: string;
+  _id?: string;
+  displayName?: string;
+  email?: string;
+  avatarUrl?: string;
+}
+
+function isFollowUser(value: unknown): value is FollowUser {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value)
+  ) {
+    return false;
+  }
+  const entry = value as Record<string, unknown>;
+  return (
+    (typeof entry.id === 'string' || typeof entry._id === 'string') &&
+    Boolean(entry.id || entry._id) &&
+    (entry.displayName === undefined ||
+      typeof entry.displayName === 'string') &&
+    (entry.email === undefined || typeof entry.email === 'string') &&
+    (entry.avatarUrl === undefined || typeof entry.avatarUrl === 'string')
+  );
+}
+
 interface UserProfileModalProps {
   userId: string;
   isOpen: boolean;
@@ -31,8 +59,8 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
 }) => {
   const { user: currentUser } = useUser();
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [followers, setFollowers] = useState<any[]>([]);
-  const [following, setFollowing] = useState<any[]>([]);
+  const [followers, setFollowers] = useState<FollowUser[]>([]);
+  const [following, setFollowing] = useState<FollowUser[]>([]);
   const [isFollowing, setIsFollowing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingFollowers, setLoadingFollowers] = useState(false);
@@ -114,7 +142,62 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
       });
 
       if (response.ok) {
-        const data = await response.json();
+        const data = await safeJsonObject<{
+          profile?: {
+            id?: string;
+            displayName?: string;
+            email?: string;
+            bio?: string;
+            rating?: number;
+            avatarUrl?: string;
+          };
+          id?: string;
+          displayName?: string;
+          email?: string;
+          bio?: string;
+          rating?: number;
+          avatarUrl?: string;
+        }>(response, {});
+        if (
+          data.profile !== undefined &&
+          (typeof data.profile !== 'object' ||
+            data.profile === null ||
+            Array.isArray(data.profile))
+        ) {
+          throw new Error('Invalid profile response');
+        }
+        const profileData = data.profile ?? data;
+        const profileId =
+          typeof profileData.id === 'string' && profileData.id.trim()
+            ? profileData.id
+            : userId;
+        const displayName =
+          typeof profileData.displayName === 'string' &&
+          profileData.displayName.trim()
+            ? profileData.displayName
+            : 'User';
+        const email =
+          typeof profileData.email === 'string' ? profileData.email : '';
+        const bio = typeof profileData.bio === 'string' ? profileData.bio : '';
+        const rating =
+          typeof profileData.rating === 'number' &&
+          Number.isFinite(profileData.rating)
+            ? profileData.rating
+            : undefined;
+        const avatarUrl =
+          typeof profileData.avatarUrl === 'string'
+            ? profileData.avatarUrl
+            : defaultAvatar;
+        if (
+          !(
+            (typeof profileData.id === 'string' && profileData.id.trim()) ||
+            (typeof profileData.displayName === 'string' &&
+              profileData.displayName.trim()) ||
+            (typeof profileData.email === 'string' && profileData.email.trim())
+          )
+        ) {
+          throw new Error('The server returned an invalid profile response.');
+        }
         console.log('Profile data received:', data);
         console.log('Profile ID:', data.profile?.id, 'Expected userId:', userId);
         
@@ -124,15 +207,18 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
         }
         
         setProfile({
-          id: data.profile?.id || data.id || userId,
-          displayName: data.profile?.displayName || data.displayName || 'User',
-          email: data.profile?.email || data.email || '',
-          bio: data.profile?.bio || data.bio || '',
-          rating: data.profile?.rating || data.rating || 1500,
-          avatarUrl: data.profile?.avatarUrl || data.avatarUrl || defaultAvatar,
+          id: profileId,
+          displayName,
+          email,
+          bio,
+          rating,
+          avatarUrl,
         });
       } else {
-        const errorData = await response.json().catch(() => ({ error: 'Failed to parse error response' }));
+        const errorData = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
         console.error('Failed to fetch profile:', errorData);
         console.error('Response status:', response.status);
       }
@@ -155,8 +241,19 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
         },
       });
       if (response.ok) {
-        const data = await response.json();
-        setFollowers(data.followers || []);
+        const data = await safeJsonObject<{ followers?: unknown }>(
+          response,
+          {}
+        );
+        if (!Array.isArray(data.followers)) {
+          throw new Error('Invalid followers response');
+        }
+        if (!data.followers.every(isFollowUser)) {
+          throw new Error('Invalid followers response');
+        }
+        setFollowers(data.followers);
+      } else {
+        throw new Error(`Failed to fetch followers (${response.status})`);
       }
     } catch (err) {
       console.error('Error fetching followers:', err);
@@ -177,8 +274,19 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
         },
       });
       if (response.ok) {
-        const data = await response.json();
-        setFollowing(data.following || []);
+        const data = await safeJsonObject<{ following?: unknown }>(
+          response,
+          {}
+        );
+        if (!Array.isArray(data.following)) {
+          throw new Error('Invalid following response');
+        }
+        if (!data.following.every(isFollowUser)) {
+          throw new Error('Invalid following response');
+        }
+        setFollowing(data.following);
+      } else {
+        throw new Error(`Failed to fetch following (${response.status})`);
       }
     } catch (err) {
       console.error('Error fetching following:', err);
@@ -198,9 +306,24 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
         },
       });
       if (response.ok) {
-        const data = await response.json();
-        const following = data.following || [];
-        setIsFollowing(following.some((f: any) => (f.id === targetUserId || f._id === targetUserId)));
+        const data = await safeJsonObject<{ following?: unknown }>(
+          response,
+          {}
+        );
+        if (
+          !Array.isArray(data.following) ||
+          !data.following.every(isFollowUser)
+        ) {
+          throw new Error('Invalid following response');
+        }
+        const following = data.following;
+        setIsFollowing(
+          following.some(
+            (entry) => entry.id === targetUserId || entry._id === targetUserId
+          )
+        );
+      } else {
+        throw new Error(`Failed to check follow status (${response.status})`);
       }
     } catch (err) {
       console.error('Error checking follow status:', err);
@@ -226,8 +349,15 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
       });
 
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || `Failed to ${isFollowing ? 'unfollow' : 'follow'} user`);
+        const errorData = await safeJsonObject<{
+          error?: string;
+          message?: string;
+        }>(response, {});
+        throw new Error(
+          errorData.error ||
+            errorData.message ||
+            `Failed to ${isFollowing ? 'unfollow' : 'follow'} user`
+        );
       }
 
       setIsFollowing(!isFollowing);
@@ -325,10 +455,10 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2 max-h-48 overflow-y-auto">
-                      {followers.map((follower: any) => (
+                      {followers.map((follower) => (
                         <ProfileHover
-                          key={follower.id || follower._id}
-                          userId={follower.id || follower._id}
+                          key={follower.id ?? follower._id ?? ''}
+                          userId={follower.id ?? follower._id ?? ''}
                         >
                           <div className="flex items-center gap-2 p-2 hover:bg-muted rounded cursor-pointer">
                             <img
@@ -368,10 +498,10 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2 max-h-48 overflow-y-auto">
-                      {following.map((followed: any) => (
+                      {following.map((followed) => (
                         <ProfileHover
-                          key={followed.id || followed._id}
-                          userId={followed.id || followed._id}
+                          key={followed.id ?? followed._id ?? ''}
+                          userId={followed.id ?? followed._id ?? ''}
                         >
                           <div className="flex items-center gap-2 p-2 hover:bg-muted rounded cursor-pointer">
                             <img

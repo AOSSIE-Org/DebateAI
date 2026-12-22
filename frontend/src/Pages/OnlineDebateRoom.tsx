@@ -1,4 +1,6 @@
 import config from "../config/config";
+import { safeJson, safeJsonObject } from "@/utils/safeJson";
+import { isDebateJudgment } from "@/utils/debateValidation";
 import React, {
   useCallback,
   useEffect,
@@ -70,6 +72,43 @@ type JudgmentData = {
 type RatingSummary = {
   for: { rating: number; change: number };
   against: { rating: number; change: number };
+};
+
+const isRatingSummary = (value: unknown): value is RatingSummary => {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value)
+  ) {
+    return false;
+  }
+  const summary = value as Record<string, unknown>;
+  return ["for", "against"].every((side) => {
+    const sideSummary = summary[side];
+    return (
+      typeof sideSummary === "object" &&
+      sideSummary !== null &&
+      !Array.isArray(sideSummary) &&
+      typeof (sideSummary as Record<string, unknown>).rating === "number" &&
+      typeof (sideSummary as Record<string, unknown>).change === "number"
+    );
+  });
+};
+
+const isUserDetails = (value: unknown): value is UserDetails => {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value)
+  ) {
+    return false;
+  }
+  const participant = value as Record<string, unknown>;
+  return (
+    typeof participant.id === "string" &&
+    typeof participant.username === "string" &&
+    typeof participant.elo === "number"
+  );
 };
 
 // Define user details interface
@@ -578,7 +617,20 @@ const OnlineDebateRoom = (): JSX.Element => {
             return;
           }
 
-          const pollData = await pollResponse.json();
+          const pollData = await safeJsonObject<{
+            message?: unknown;
+            result?: unknown;
+            ratingSummary?: unknown;
+          }>(pollResponse, {});
+          if (typeof pollData.message !== "string") {
+            throw new Error("The server returned an invalid judgment status.");
+          }
+          if (
+            pollData.ratingSummary !== undefined &&
+            !isRatingSummary(pollData.ratingSummary)
+          ) {
+            throw new Error("The server returned an invalid rating summary.");
+          }
           if (pollData.ratingSummary) {
             setRatingSummary(pollData.ratingSummary as RatingSummary);
           }
@@ -590,8 +642,14 @@ const OnlineDebateRoom = (): JSX.Element => {
               clearInterval(judgePollRef.current);
               judgePollRef.current = null;
             }
+            if (typeof pollData.result !== "string" || !pollData.result.trim()) {
+              throw new Error("The AI judge returned an empty result.");
+            }
             const jsonString = extractJSON(pollData.result);
-            const judgment: JudgmentData = JSON.parse(jsonString);
+            const judgment: unknown = JSON.parse(jsonString);
+            if (!isDebateJudgment(judgment)) {
+              throw new Error("The AI judge returned an invalid result.");
+            }
             setJudgmentData(judgment);
             setPopup({ show: false, message: "" });
             setShowJudgment(true);
@@ -667,7 +725,20 @@ const OnlineDebateRoom = (): JSX.Element => {
           );
         }
 
-        const result = await response.json();
+        const result = await safeJsonObject<{
+          message?: unknown;
+          ratingSummary?: unknown;
+          result?: unknown;
+        }>(response, {});
+        if (typeof result.message !== "string") {
+          throw new Error("The server returned an invalid judgment response.");
+        }
+        if (
+          result.ratingSummary !== undefined &&
+          !isRatingSummary(result.ratingSummary)
+        ) {
+          throw new Error("The server returned an invalid rating summary.");
+        }
         if (result.ratingSummary) {
           setRatingSummary(result.ratingSummary as RatingSummary);
         }
@@ -685,8 +756,14 @@ const OnlineDebateRoom = (): JSX.Element => {
           result.message === "Debate judged" ||
           result.message === "Debate already judged"
         ) {
+          if (typeof result.result !== "string" || !result.result.trim()) {
+            throw new Error("The AI judge returned an empty result.");
+          }
           const jsonString = extractJSON(result.result);
-          const judgment: JudgmentData = JSON.parse(jsonString);
+          const judgment: unknown = JSON.parse(jsonString);
+          if (!isDebateJudgment(judgment)) {
+            throw new Error("The AI judge returned an invalid result.");
+          }
           return judgment;
         }
       } catch (error) {
@@ -978,15 +1055,40 @@ const OnlineDebateRoom = (): JSX.Element => {
         );
 
         if (response.ok) {
-          const data = await response.json();
-          const participants: UserDetails[] = Array.isArray(data)
-            ? data
-            : Array.isArray(data?.participants)
-            ? data.participants
-            : [];
-          const ownerIdFromServer: string | null = Array.isArray(data)
-            ? null
-            : data?.ownerId ?? null;
+          const data = await safeJson<unknown>(response, null);
+          let participants: UserDetails[];
+          let ownerIdFromServer: string | null;
+          if (Array.isArray(data)) {
+            if (
+              !data.every(isUserDetails)
+            ) {
+              throw new Error("The server returned invalid room participants.");
+            }
+            participants = data as UserDetails[];
+            ownerIdFromServer = null;
+          } else if (
+            typeof data === "object" &&
+            data !== null &&
+            !Array.isArray(data)
+          ) {
+            const responseData = data as {
+              participants?: unknown;
+              ownerId?: unknown;
+            };
+            if (
+              !Array.isArray(responseData.participants) ||
+              !responseData.participants.every(isUserDetails)
+            ) {
+              throw new Error("The server returned invalid room participants.");
+            }
+            participants = responseData.participants as UserDetails[];
+            ownerIdFromServer =
+              typeof responseData.ownerId === "string"
+                ? responseData.ownerId
+                : null;
+          } else {
+            throw new Error("The server returned an invalid room response.");
+          }
 
           setRoomParticipants(participants);
 

@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event';
 import ProfileHover from '../ProfileHover';
 
 const jsonResponse = (body: unknown, ok = true) =>
-  ({ ok, status: ok ? 200 : 500, json: async () => body }) as Response;
+  ({
+    ok,
+    status: ok ? 200 : 500,
+    text: async () => JSON.stringify(body),
+  }) as Response;
 
 function renderHover(userId = 'user-1') {
   render(

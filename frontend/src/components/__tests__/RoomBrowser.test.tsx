@@ -5,7 +5,11 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import RoomBrowser from '../RoomBrowser';
 
 const jsonResponse = (body: unknown, ok = true) =>
-  ({ ok, status: ok ? 200 : 500, json: async () => body }) as Response;
+  ({
+    ok,
+    status: ok ? 200 : 500,
+    text: async () => JSON.stringify(body),
+  }) as Response;
 
 function renderBrowser() {
   render(
@@ -31,6 +35,23 @@ describe('RoomBrowser', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse([])));
     renderBrowser();
     expect(await screen.findByText('No rooms available at the moment.')).toBeInTheDocument();
+  });
+
+  it('shows an error when the server returns HTML instead of a room list', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => '<html>server error</html>',
+      })
+    );
+    renderBrowser();
+
+    expect(
+      await screen.findByText('The server returned an invalid rooms response.')
+    ).toBeInTheDocument();
   });
 
   it('lists rooms with member count and average Elo', async () => {
@@ -60,7 +81,9 @@ describe('RoomBrowser', () => {
     renderBrowser();
     await screen.findByText('room-a');
     await userEvent.click(screen.getAllByRole('button', { name: 'Join Match' })[0]);
-    expect(alertMock).toHaveBeenCalledWith('Failed to join room room-a.');
+    expect(alertMock).toHaveBeenCalledWith(
+      'Failed to join room room-a (500).'
+    );
     expect(screen.queryByText('debate room page')).toBeNull();
   });
 

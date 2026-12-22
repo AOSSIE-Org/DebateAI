@@ -1,16 +1,18 @@
-import config from "../config/config";
-import { getAuthToken } from '@/utils/auth';
 
-const API_BASE_URL = config.baseUrl || 'http://localhost:1313';
+import config from "../config/config";
+import { getAuthToken } from "@/utils/auth";
+import { safeJsonObject } from "../utils/safeJson";
+
+const API_BASE_URL = config.baseUrl || "http://localhost:1313";
 
 export interface SavedDebateTranscript {
   id: string;
   userId: string;
   email: string;
-  debateType: 'user_vs_bot' | 'user_vs_user';
+  debateType: "user_vs_bot" | "user_vs_user";
   topic: string;
   opponent: string;
-  result: 'win' | 'loss' | 'draw' | 'pending';
+  result: "win" | "loss" | "draw" | "pending";
   messages: Array<{
     sender: string;
     text: string;
@@ -22,7 +24,7 @@ export interface SavedDebateTranscript {
 }
 
 export interface SaveTranscriptRequest {
-  debateType: 'user_vs_bot' | 'user_vs_user';
+  debateType: "user_vs_bot" | "user_vs_user";
   topic: string;
   opponent: string;
   result?: string;
@@ -42,180 +44,256 @@ export interface DebateStats {
   winRate: number;
   recentDebates: Array<{
     topic: string;
-    result: 'win' | 'loss' | 'draw' | 'pending';
+    result: "win" | "loss" | "draw" | "pending";
     opponent: string;
-    debateType: 'user_vs_bot' | 'user_vs_user';
+    debateType: "user_vs_bot" | "user_vs_user";
     date: string;
-    eloChange?: number; // We'll need to add this to the backend
+    eloChange?: number;
   }>;
 }
 
+interface ApiError {
+  error?: string;
+  message?: string;
+}
+
+interface MessageResponse {
+  message: string;
+}
+
 export const transcriptService = {
-  // Save a debate transcript
   async saveTranscript(
     data: SaveTranscriptRequest
   ): Promise<{ message: string }> {
     const token = getAuthToken();
+
     if (!token) {
-      throw new Error('Authentication token not found');
+      throw new Error("Authentication token not found");
     }
 
     const response = await fetch(`${API_BASE_URL}/save-transcript`, {
-      method: 'POST',
+      method: "POST",
       headers: {
-        'Content-Type': 'application/json',
+        "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(data),
     });
 
     if (!response.ok) {
-      let msg = 'Request failed';
-      try {
-        const errorData = await response.json();
-        msg =
-          errorData.error || errorData.message || response.statusText || msg;
-      } catch {
-        msg = response.statusText || msg;
-      }
-      throw new Error(msg);
+      const error = await safeJsonObject<ApiError>(response, {});
+      throw new Error(
+        error.error ||
+          error.message ||
+          response.statusText ||
+          "Request failed"
+      );
     }
 
-    return response.json();
+    const result = await safeJsonObject<MessageResponse>(response, {
+      message: "",
+    });
+
+    if (typeof result.message !== "string" || !result.message) {
+      throw new Error("Invalid save transcript response");
+    }
+
+    return result;
   },
 
-  // Get all saved transcripts for the current user
   async getUserTranscripts(): Promise<SavedDebateTranscript[]> {
     const token = getAuthToken();
+
     if (!token) {
-      throw new Error('Authentication token not found');
+      throw new Error("Authentication token not found");
     }
 
     const response = await fetch(`${API_BASE_URL}/transcripts`, {
-      method: 'GET',
+      method: "GET",
       headers: {
         Authorization: `Bearer ${token}`,
       },
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.error || 'Failed to fetch transcripts');
+      const error = await safeJsonObject<ApiError>(response, {});
+      throw new Error(
+        error.error || error.message || "Failed to fetch transcripts"
+      );
     }
 
-    const data = await response.json();
-    return data.transcripts || [];
+    const data = await safeJsonObject<{
+      transcripts: SavedDebateTranscript[];
+    }>(response, { transcripts: [] });
+
+    if (!Array.isArray(data.transcripts)) {
+      throw new Error("Invalid transcripts response");
+    }
+
+    return data.transcripts;
   },
 
-  // Get a specific transcript by ID
   async getTranscriptById(id: string): Promise<SavedDebateTranscript> {
     const token = getAuthToken();
+
     if (!token) {
-      throw new Error('Authentication token not found');
+      throw new Error("Authentication token not found");
     }
 
     const response = await fetch(`${API_BASE_URL}/transcript/${id}`, {
-      method: 'GET',
+      method: "GET",
       headers: {
         Authorization: `Bearer ${token}`,
       },
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.error || 'Failed to fetch transcript');
+      const error = await safeJsonObject<ApiError>(response, {});
+      throw new Error(
+        error.error || error.message || "Failed to fetch transcript"
+      );
     }
 
-    const data = await response.json();
+    const data = await safeJsonObject<{
+      transcript: SavedDebateTranscript | null;
+    }>(response, { transcript: null });
+
+    if (!data.transcript || typeof data.transcript.id !== "string") {
+      throw new Error("Invalid transcript response");
+    }
+
     return data.transcript;
   },
 
-  // Delete a transcript
   async deleteTranscript(id: string): Promise<{ message: string }> {
     const token = getAuthToken();
+
     if (!token) {
-      throw new Error('Authentication token not found');
+      throw new Error("Authentication token not found");
     }
 
     const response = await fetch(`${API_BASE_URL}/transcript/${id}`, {
-      method: 'DELETE',
+      method: "DELETE",
       headers: {
         Authorization: `Bearer ${token}`,
       },
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.error || 'Failed to delete transcript');
+      const error = await safeJsonObject<ApiError>(response, {});
+      throw new Error(
+        error.error || error.message || "Failed to delete transcript"
+      );
     }
 
-    return response.json();
+    const result = await safeJsonObject<MessageResponse>(response, {
+      message: "",
+    });
+
+    if (typeof result.message !== "string" || !result.message) {
+      throw new Error("Invalid delete transcript response");
+    }
+
+    return result;
   },
 
-  // Create a test transcript for debugging
   async createTestTranscript(): Promise<{ message: string }> {
     const token = getAuthToken();
+
     if (!token) {
-      throw new Error('Authentication token not found');
+      throw new Error("Authentication token not found");
     }
 
     const response = await fetch(`${API_BASE_URL}/create-test-transcript`, {
-      method: 'POST',
+      method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
       },
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.error || 'Failed to create test transcript');
+      const error = await safeJsonObject<ApiError>(response, {});
+      throw new Error(
+        error.error || error.message || "Failed to create test transcript"
+      );
     }
 
-    return response.json();
+    const result = await safeJsonObject<MessageResponse>(response, {
+      message: "",
+    });
+
+    if (typeof result.message !== "string" || !result.message) {
+      throw new Error("Invalid test transcript response");
+    }
+
+    return result;
   },
 
-  // Create a test bot debate transcript for debugging
   async createTestBotDebate(): Promise<{ message: string }> {
     const token = getAuthToken();
+
     if (!token) {
-      throw new Error('Authentication token not found');
+      throw new Error("Authentication token not found");
     }
 
     const response = await fetch(`${API_BASE_URL}/create-test-bot-debate`, {
-      method: 'POST',
+      method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
       },
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.error || 'Failed to create test bot debate');
+      const error = await safeJsonObject<ApiError>(response, {});
+      throw new Error(
+        error.error || error.message || "Failed to create test bot debate"
+      );
     }
 
-    return response.json();
+    const result = await safeJsonObject<MessageResponse>(response, {
+      message: "",
+    });
+
+    if (typeof result.message !== "string" || !result.message) {
+      throw new Error("Invalid test bot debate response");
+    }
+
+    return result;
   },
 
-  // Get debate statistics from saved transcripts
   async getDebateStats(): Promise<DebateStats> {
     const token = getAuthToken();
+
     if (!token) {
-      throw new Error('Authentication token not found');
+      throw new Error("Authentication token not found");
     }
 
     const response = await fetch(`${API_BASE_URL}/debate-stats`, {
-      method: 'GET',
+      method: "GET",
       headers: {
         Authorization: `Bearer ${token}`,
       },
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.error || 'Failed to fetch debate stats');
+      const error = await safeJsonObject<ApiError>(response, {});
+      throw new Error(
+        error.error || error.message || "Failed to fetch debate stats"
+      );
     }
 
-    const data = await response.json();
+    const data = await safeJsonObject<{
+      stats: DebateStats | null;
+    }>(response, { stats: null });
+
+    if (
+      !data.stats ||
+      typeof data.stats.totalDebates !== "number" ||
+      !Array.isArray(data.stats.recentDebates)
+    ) {
+      throw new Error("Invalid debate statistics response");
+    }
+
     return data.stats;
   },
 };

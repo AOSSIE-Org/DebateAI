@@ -1,4 +1,9 @@
 import config from "../config/config";
+import { safeJsonObject } from "../utils/safeJson";
+interface ApiError {
+  error?: string;
+  message?: string;
+}
 const baseURL = config.baseUrl || "http://localhost:1313";
 
 export interface GamificationEvent {
@@ -15,13 +20,13 @@ export interface GamificationEvent {
 export interface AwardBadgeRequest {
   badgeName: string;
   userId?: string;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
 }
 
 export interface UpdateScoreRequest {
   points: number;
   action: string;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
 }
 
 export interface LeaderboardEntry {
@@ -39,12 +44,14 @@ export interface LeaderboardResponse {
   total: number;
 }
 
-export const fetchGamificationLeaderboard = async (token: string): Promise<LeaderboardResponse> => {
+export const fetchGamificationLeaderboard = async (
+  token: string
+): Promise<LeaderboardResponse> => {
   const response = await fetch(`${baseURL}/api/leaderboard`, {
     method: "GET",
     headers: {
       "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`,
+      Authorization: `Bearer ${token}`,
     },
   });
 
@@ -52,43 +59,64 @@ export const fetchGamificationLeaderboard = async (token: string): Promise<Leade
     throw new Error(`Failed to fetch leaderboard: ${response.status}`);
   }
 
-  return response.json();
+  const data = await safeJsonObject<LeaderboardResponse>(response, {
+    debaters: [],
+    total: 0,
+  });
+
+  if (!Array.isArray(data.debaters)) {
+    throw new Error("Invalid gamification leaderboard response");
+  }
+
+  return data;
 };
 
-export const awardBadge = async (token: string, request: AwardBadgeRequest) => {
+export const awardBadge = async (
+  token: string,
+  request: AwardBadgeRequest
+) => {
   const response = await fetch(`${baseURL}/api/award-badge`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`,
+      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify(request),
   });
 
   if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.error || `Failed to award badge: ${response.status}`);
+    const error = await safeJsonObject<ApiError>(response, {});
+    throw new Error(
+      error.error || `Failed to award badge: ${response.status}`
+    );
   }
 
-  return response.json();
+  return safeJsonObject<Record<string, unknown>>(response, {});
 };
 
-export const updateScore = async (token: string, request: UpdateScoreRequest) => {
+export const updateScore = async (
+  token: string,
+  request: UpdateScoreRequest
+) => {
   const response = await fetch(`${baseURL}/api/update-score`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`,
+      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify(request),
   });
 
   if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.error || `Failed to update score: ${response.status}`);
+    const error = await safeJsonObject<ApiError>(response, {});
+    throw new Error(
+      error.error ||
+        error.message ||
+        `Failed to update score: ${response.status}`
+    );
   }
 
-  return response.json();
+  return safeJsonObject<Record<string, unknown>>(response, {});
 };
 
 export const createGamificationWebSocket = (
