@@ -14,7 +14,7 @@ vi.mock('@/services/notificationService', () => ({
   markAllNotificationsAsRead: vi.fn(),
   deleteNotification: vi.fn(),
 }));
-vi.mock('../ThemeToggle', () => ({ ThemeToggle: () => <button type='button'>theme</button> }));
+vi.mock('../ThemeToggle', () => ({ ThemeToggle: () => <button type='button' aria-label='Toggle Theme'>theme</button> }));
 vi.mock('../ServerBadge', () => ({ default: () => <span>server badge</span> }));
 const api = vi.mocked(notifications);
 
@@ -73,6 +73,14 @@ describe('Header', () => {
   it('does not fetch notifications when logged out', () => {
     renderHeader('/', { loggedIn: false });
     expect(api.getNotifications).not.toHaveBeenCalled();
+  });
+
+  it('shows the theme toggle in the navbar, outside the mobile drawer', async () => {
+    renderHeader();
+    expect(within(screen.getByRole('banner')).getByRole('button', { name: 'Toggle Theme' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }));
+    expect(screen.getAllByRole('button', { name: 'Toggle Theme' })).toHaveLength(1);
   });
 
   it('shows an empty notifications state', async () => {
