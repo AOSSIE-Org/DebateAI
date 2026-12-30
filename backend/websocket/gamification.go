@@ -5,9 +5,14 @@ import (
 	"sync"
 
 	"arguehub/models"
+	"arguehub/services"
 
 	"github.com/gorilla/websocket"
 )
+
+func init() {
+	services.RegisterGamificationBroadcaster(BroadcastGamificationEvent)
+}
 
 // GamificationClient represents a client connected for gamification updates
 type GamificationClient struct {
