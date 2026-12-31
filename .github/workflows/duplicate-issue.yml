@@ -1,0 +1,34 @@
+name: Duplicate Issue Detector
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Issue number to check
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: duplicate-issue-${{ github.event.issue.number || inputs.issue_number }}
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Look for similar issues
+        uses: actions/github-script@v8
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        with:
+          script: |
+            const detector = require('./.github/scripts/duplicate-detector.cjs');
+            await detector.run({ github, context, core, apiKey: process.env.GEMINI_API_KEY });
