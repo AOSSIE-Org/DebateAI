@@ -1059,6 +1059,9 @@ const DebateRoom: React.FC = () => {
                         : "border-border"
                     }`}
                   />
+                  <span role="status" className="sr-only">
+                    {isRecognizing ? "Listening" : "Voice input off"}
+                  </span>
                 </div>
                 <Button
                   onClick={isRecognizing ? stopRecognition : startRecognition}
