@@ -1,10 +1,34 @@
-<p align="left">
-  <img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRpPlI1P7SK3pemg67VMPbvNzxYyk0UtlmJiQ&s" alt="Aossie Logo" height="120"/>
+<!-- Don't delete it -->
+<div id="readme-top"></div>
+
+<!-- Organization & Project Logos -->
+<p align="center">
+  <img src="frontend/public/aossie-logo.svg" height="130" alt="AOSSIE Logo" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="frontend/public/debateai-logo.svg" height="130" alt="DebateAI Logo" />
 </p>
 
-<h1 align="right">
-  <b>AOSSIE | DebateAI</b>
-</h1>
+<!-- Live at URL (To be configured later) -->
+<p align="center">
+  <!-- Live at URL will be configured later -->
+  <a href="https://hub.debateai.aossie.org/">
+    <img src="https://img.shields.io/badge/DebateAI Landing Page-Live_at_URL-228B22?style=for-the-badge&labelColor=FFC517" alt="DebateAI Live at URL" />
+  </a>
+  <a href="https://debateai.aossie.org/">
+    <img src="https://img.shields.io/badge/DebateAI-Live_at_URL-228B22?style=for-the-badge&labelColor=FFC517" alt="DebateAI Live at URL" />
+  </a>
+</p>
+
+<!-- Community & Social Handles -->
+<p align="center">
+  <a href="https://discord.gg/hjUhu33uAn"><img src="https://img.shields.io/discord/1022871757289422898?style=flat&logo=discord&logoColor=white&label=Discord%20AOSSIE&labelColor=5865F2&color=57F287" alt="Discord AOSSIE"/></a>
+  &nbsp;
+  <a href="https://x.com/aossie_org"><img src="https://img.shields.io/twitter/follow/aossie_org" alt="X Badge"/></a>
+  &nbsp;
+  <a href="https://www.linkedin.com/company/aossie/"><img src="https://img.shields.io/badge/LinkedIn_AOSSIE-black?style=flat&logo=LinkedIn&logoColor=white&color=0A66C2" alt="LinkedIn Badge"/></a>
+  &nbsp;
+  <a href="https://www.youtube.com/@AOSSIE-Org"><img src="https://img.shields.io/badge/Subscribe_to_AOSSIE-red?style=flat&logo=youtube&logoColor=white" alt="Subscribe to AOSSIE"/></a>
+</p>
 
 ---
 
@@ -15,41 +39,122 @@
 ### Key Features
 
 - **User vs. User Debates**
-- Real-time debates via **WebSockets**, **WebRTC** (audio/video/text)
-- Structured formats: **opening**, **cross-exam**, and **closing**
+  - Real-time debates via **WebSockets**, **WebRTC** (audio/video/text)
+  - Structured formats: **opening**, **cross-exam**, and **closing**
 
 - **User vs. AI Debates**
-- LLM-generated counterarguments that adapt to your input
+  - LLM-generated counterarguments that adapt to your input
 
 - **Custom Debate Rooms**
-- Create private, topic-specific debate spaces
+  - Create private, topic-specific debate spaces
+
+---
+
+## Community & Discussion
+
+If you have questions, feedback, or want to discuss ideas before building:
+- **AOSSIE Discord Server:** [https://discord.gg/hjUhu33uAn](https://discord.gg/hjUhu33uAn)
+- **Discord Channel:** `#AI for Debate` channel in the [AOSSIE Server](https://discord.com/channels/1022871757289422898/1312986807914463252)
+- **GitHub Issues:** [https://github.com/AOSSIE-Org/DebateAI/issues](https://github.com/AOSSIE-Org/DebateAI/issues)
 
 ---
 
 ## Project Setup Guide
 
-### Backend Configuration
-### Prerequisites
-- Go (version 1.20 or later)
-- MongoDB (local instance or MongoDB Atlas)
+You can run DebateAI locally using either **Docker Compose** (recommended for a one-command full-stack environment) or via **Manual Local Setup**.
 
 ---
 
-### 1. Create the Backend Config File
+### Prerequisites
 
-The backend expects a `config.prod.yml` file at runtime.  
-Only a sample config file is provided in the repository.
+| Tool | Version / Requirement | Notes |
+| :--- | :--- | :--- |
+| **Git** | Latest | Version control |
+| **Docker & Docker Compose** | Latest | **Recommended** for one-command full-stack setup |
+| **Go** | `1.20` or higher (`1.24` recommended) | Required for manual backend setup |
+| **Node.js & npm** | `Node.js 20+` & `npm 9+` | Required for manual frontend setup |
+| **MongoDB** | `6.0+` (or MongoDB Atlas URI) | Required for manual backend setup |
+| **Redis** | `7.0+` (local or remote) | Required for sessions/caching in manual setup |
 
-Create the required config file by copying the sample:
+---
+
+### Option 1: Quick Start with Docker (Recommended)
+
+DebateAI includes pre-configured Dockerfiles (`backend/Dockerfile.dev`, `frontend/Dockerfile.dev`) and a root `docker-compose.yml` that starts:
+- **Backend Service** (Go Gin server on port `1313`)
+- **Frontend Service** (Vite + React dev server on port `5173`)
+- **MongoDB Service** (Port `27017`)
+- **Redis Service** (Port `6379`)
+
+#### 1. Setup Environment Files
 
 ```bash
-cd backend/config
-cp config.prod.sample.yml config.prod.yml
+# 1. Setup Backend environment & config:
+cd backend
+cp .env.example .env
+cp config/config.prod.sample.yml config/config.prod.yml
+cd ..
+
+# 2. Setup Frontend environment:
+cd frontend
+cp .env.example .env
+cd ..
+```
+
+Configure your credentials inside `backend/.env` and `frontend/.env` as needed:
+- `backend/.env`:
+  - `GEMINI_API_KEY`: API key for AI debate features
+  - `JWT_SECRET`: Secret key for signing authentication tokens
+  - `GOOGLE_CLIENT_ID`: Google OAuth client ID
+- `frontend/.env`:
+  - `VITE_BASE_URL`: `http://localhost:1313`
+  - `VITE_API_URL`: `http://localhost:1313`
+  - `VITE_GOOGLE_CLIENT_ID`: Google OAuth client ID
+
+#### 2. Run with Docker Compose
+
+From the root project directory:
+
+```bash
+docker compose up --build
+```
+
+To run in detached (background) mode:
+
+```bash
+docker compose up -d --build
+```
+
+- **Frontend:** [http://localhost:5173](http://localhost:5173)
+- **Backend Server:** [http://localhost:1313](http://localhost:1313)
+- **MongoDB:** `localhost:27017`
+- **Redis:** `localhost:6379`
+
+To stop:
+
+```bash
+docker compose down
 ```
 
 ---
 
-### 2. Configure MongoDB
+### Option 2: Manual Local Setup
+
+See the [prerequisites](#prerequisites) above (Go, Node.js & npm, MongoDB, Redis).
+
+---
+
+### Backend Configuration
+
+#### 1. Create Backend Config & Environment Files
+
+```bash
+cd backend
+cp .env.example .env
+cp config/config.prod.sample.yml config/config.prod.yml
+```
+
+#### 2. Configure MongoDB
 
 Update `backend/config/config.prod.yml` with a valid MongoDB connection string:
 
@@ -60,158 +165,134 @@ database:
 
 Without a valid MongoDB URI, the backend will fail to start.
 
----
+#### 3. Configure Redis
 
-### 3. (Optional) Gemini API Configuration
+Update `backend/config/config.prod.yml` with your Redis address:
 
-If the Gemini API key is not configured, the backend will still run, but AI-related features will be disabled.
+```yaml
+redis:
+  addr: "localhost:6379"
+  password: ""
+  db: 0
+```
+
+#### 4. Configure Gemini API (Optional)
+
+Configure your Gemini API key for AI debate features:
 
 ```yaml
 gemini:
   apiKey: "<YOUR_GEMINI_API_KEY>"
 ```
 
----
+Also set the JWT secret, SMTP, or Google OAuth Client ID as needed.
 
-### 4. Run the Backend Server
+#### 5. Run the Backend Server
 
-From the `backend` directory, start the server:
+From the `backend` directory, download the Go dependencies and start the server:
 
 ```bash
+go mod download
 go run cmd/server/main.go
 ```
 
 The server will start on the port defined in the config file (default: `1313`).
 
+> **Note:** Do **not** commit `config.prod.yml` or `.env` to version control.
+
 ---
 
-### Notes
-- Do **not** commit `config.prod.yml` to version control.
-- Only `config.prod.sample.yml` should remain committed.
+### Frontend Configuration (React + Vite)
 
+#### 1. Navigate to the Frontend Directory and Install Dependencies
 
-### Frontend Configuration
-
-1. In the `frontend/` directory, create a file named `.env`.
-
-2. Add the following environment variables to the `.env` file:
-
+```bash
+cd frontend
+npm install
 ```
+
+#### 2. Setup Environment Variables
+
+Copy the example environment file:
+
+```bash
+cp .env.example .env
+```
+
+Ensure `frontend/.env` contains the required URLs:
+
+```env
 VITE_BASE_URL="http://localhost:1313"
+VITE_API_URL="http://localhost:1313"
 VITE_GOOGLE_CLIENT_ID="<YOUR_GOOGLE_OAUTH_CLIENT_ID>"
 ```
 
-- Replace `<YOUR_GOOGLE_OAUTH_CLIENT_ID>` with your actual Google OAuth Client ID from Google Cloud Console.
+#### 3. Start the Development Server
 
-> **Note:** Do **not** commit this file to a public repository. Add `.env` to your `.gitignore` to keep it secure.
+```bash
+npm run dev
+```
+
+The frontend will run on [http://localhost:5173](http://localhost:5173).
 
 ---
 
-### Running the Frontend (React + Vite)
+## Testing & Code Quality
 
-1. Open a new terminal and navigate to the frontend directory:
+Before submitting any changes, verify that your code compiles, passes tests, and satisfies the linting standards.
 
-   ```
-   cd frontend
-   ```
+**Backend** (from the `backend/` directory):
 
-2. Install dependencies:
+```bash
+cd backend
+go mod download   # download dependencies
+go build ./...    # build check
+go vet ./...      # Go vet linter
+go test ./...     # automated tests
+```
 
-   ```
-   npm install
-   ```
+**Frontend** (from the `frontend/` directory):
 
-3. Create a `.env` file and add:
+```bash
+cd frontend
+npm run lint      # ESLint
+npm run build     # TypeScript build check
+```
 
-   ```
-   VITE_BASE_URL="http://localhost:1313"
-   ```
+---
 
-4. Start the development server:
-   ```
-   npm run dev
-   ```
+## Architecture & Tech Stack
+
+- **Backend**:
+  - Language: **Go** (`1.24`)
+  - Web Framework: **Gin**
+  - Real-Time Communication: **WebSockets** & **WebRTC**
+  - Authorization: **Casbin RBAC**
+  - Database: **MongoDB**
+  - Caching & State: **Redis**
+  - AI Engine: **Google Gemini API** (`google.golang.org/genai`)
+- **Frontend**:
+  - Core: **React 18** with **TypeScript**
+  - Bundler: **Vite**
+  - Styling: **Tailwind CSS**
+  - Component Primitives: **Radix UI**
+  - State Management: **Jotai**
+  - Networking: **Axios**, **Socket.IO Client**, **Reconnecting WebSocket**
 
 ---
 
 ## Contribution Guidelines
 
-Thank you for your interest in contributing to **DebateAI**! We appreciate your efforts in making this project better. Please follow these best practices to ensure smooth collaboration.
+Please follow AOSSIE's [Contribution Guidelines](CONTRIBUTING.md). Project-specific rules:
 
-### How to Contribute
+- **Sign off your commits** to comply with the Developer Certificate of Origin: `git commit -s -m "feat: your commit message"`.
+- **Video demonstration:** if your Pull Request introduces UI/UX changes, user interactions, or new features, record a short video demo (e.g., using [Loom](https://www.loom.com/), OBS, or an equivalent screen recording tool) and attach the link or embed the recording in the PR description.
+- Open PRs against `main`.
 
-#### 1. Fork the Repository
-
-- Navigate to the [DebateAI repository](https://github.com/AOSSIE-Org/DebateAI).
-- Click the **Fork** button in the top right corner.
-- Clone the forked repository to your local machine:
-
-```sh
-git clone https://github.com/your-username/DebateAI.git
-cd DebateAI
-```
-
-#### 2. Create a Feature Branch
-
-- Always create a new branch for your contributions:
-
-```sh
-git checkout -b feature-name
-```
-
-#### 3. Make Changes and Commit
-
-- Follow coding best practices and maintain code consistency.
-- Write clear commit messages:
-
-```sh
-git commit -m "Added [feature/fix]: Short description"
-```
-
-#### 4. Push Changes and Open a Pull Request
-
-- Push your changes to your forked repository:
-
-```sh
-git push origin feature-name
-```
-
-- Navigate to the original repository and open a **Pull Request (PR)**.
-- Provide a detailed description of the changes in the PR.
-
----
-
-### Best Practices
-
-- **Code Quality**: Ensure your code is clean, readable, and consistent with the existing codebase.
-- **Testing**: Test your changes locally before submitting a PR.
-- **Security**: Never commit sensitive information (e.g., API keys or passwords).
-- **Communication**: Be responsive to reviews and update your PRs as requested.
-
----
-
-### Submitting a Video Demonstration
-
-To help maintainers understand your changes, consider submitting a short video showcasing the feature or fix:
-
-- Record a short demo (you can use tools like Loom or OBS).
-- Upload and include the video link in your Pull Request description.
-
----
-
-### Reporting Issues
-
-If you find a bug or have a feature request:
-
-- Open an issue [here](https://github.com/AOSSIE-Org/DebateAI/issues).
-- Clearly describe the problem and, if possible, suggest solutions.
-
-We look forward to your contributions!
+For key contacts, mentors, and maintainers, see [`MAINTAINER.md`](MAINTAINER.md).
 
 ---
 
 ## License
 
 MIT © [AOSSIE](https://aossie.org)
-
----

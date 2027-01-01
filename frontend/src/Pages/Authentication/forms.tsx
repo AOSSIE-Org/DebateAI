@@ -1,3 +1,4 @@
+import config from "../../config/config";
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,9 +9,10 @@ import { useCallback } from "react";
 interface LoginFormProps {
   startForgotPassword: () => void;
   infoMessage?: string;
+  startOtpVerification: (email: string) => void;
 }
 
-export const LoginForm: React.FC<LoginFormProps> = ({ startForgotPassword, infoMessage }) => {
+export const LoginForm: React.FC<LoginFormProps> = ({ startForgotPassword, infoMessage, startOtpVerification }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -39,8 +41,14 @@ export const LoginForm: React.FC<LoginFormProps> = ({ startForgotPassword, infoM
     setLocalError(null);
     try {
       await login(email, password);
-    } catch {
-      // Handled by authContext error state
+    } catch (err: any) {
+      const code = (err as Error & { code?: string }).code;
+      if (code === 'EMAIL_NOT_VERIFIED') {
+        startOtpVerification(email);
+      } else {
+        const msg = err?.userMessage ?? err?.message;
+        if (msg) authContext.handleError(msg);
+      }
     }
   };
 
@@ -92,7 +100,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ startForgotPassword, infoM
           setEmail(e.target.value);
           if (error) clearError();
         }}
-        className="mb-2 dark:border-white"
+        className="mb-2 border dark:border-white [.contrast_&]:border-white"
       />
       <Input
         type={passwordVisible ? "text" : "password"}
@@ -103,7 +111,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ startForgotPassword, infoM
           if (error) clearError();
           if (localError) setLocalError(null);
         }}
-        className="mb-1 dark:border-white"
+        className="mb-1 border dark:border-white [.contrast_&]:border-white"
       />
       {localError && (
         <p className="text-red-500 text-sm mt-2">
@@ -168,8 +176,9 @@ export const SignUpForm: React.FC<SignUpFormProps> = ({ startOtpVerification }) 
     try {
       await signup(email, password);
       startOtpVerification(email);
-    } catch {
-      // Handled by authContext error state
+    } catch (err: any) {
+      const msg = err?.userMessage ?? err?.message;
+      if (msg) authContext.handleError(msg);
     }
   };
 
@@ -222,7 +231,7 @@ export const SignUpForm: React.FC<SignUpFormProps> = ({ startOtpVerification }) 
           setEmail(e.target.value);
           if (error) clearError();
         }}
-        className="mb-2 dark:border-white"
+        className="mb-2 border dark:border-white [.contrast_&]:border-white"
       />
       <Input
         type={passwordVisible ? "text" : "password"}
@@ -232,7 +241,7 @@ export const SignUpForm: React.FC<SignUpFormProps> = ({ startOtpVerification }) 
           setPassword(e.target.value);
           if (error) clearError();
         }}
-        className="mb-2 dark:border-white"
+        className="mb-2 border dark:border-white [.contrast_&]:border-white"
       />
       <Input
         type={passwordVisible ? "text" : "password"}
@@ -242,7 +251,7 @@ export const SignUpForm: React.FC<SignUpFormProps> = ({ startOtpVerification }) 
           setConfirmPassword(e.target.value);
           if (error) clearError();
         }}
-        className="mb-4 dark:border-white"
+        className="mb-4 border dark:border-white [.contrast_&]:border-white"
       />
       <div className='w-full flex justify-start items-center pl-1'>
         <div className='w-4'>
@@ -271,17 +280,26 @@ interface OTPVerificationFormProps {
 
 export const OTPVerificationForm: React.FC<OTPVerificationFormProps> = ({ email, handleOtpVerified }) => {
   const [otp, setOtp] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [resendMessage, setResendMessage] = useState<string | null>(null);
   const authContext = useContext(AuthContext);
 
   if (!authContext) {
     throw new Error('OTPVerificationForm must be used within an AuthProvider');
   }
-
-  const { verifyEmail, error, loading, clearError } = authContext;
+  const { verifyEmail, resendVerification, error, loading, clearError } = authContext;
 
   useEffect(() => {
     clearError();
   }, []);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setResendCooldown((prev) => Math.max(prev - 1, 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -291,6 +309,20 @@ export const OTPVerificationForm: React.FC<OTPVerificationFormProps> = ({ email,
       handleOtpVerified();
     } catch {
       // Handled by authContext error state
+    }
+  };
+
+  const handleResend = async () => {
+    setResendMessage(null);
+    try {
+      const message = await resendVerification(email);
+      setResendMessage(message);
+      setResendCooldown(120);
+    } catch (err) {
+      const retryAfter = (err as Error & { retryAfterSeconds?: number }).retryAfterSeconds;
+      if (typeof retryAfter === 'number') {
+        setResendCooldown(retryAfter);
+      }
     }
   };
 
@@ -307,13 +339,22 @@ export const OTPVerificationForm: React.FC<OTPVerificationFormProps> = ({ email,
             if (error) clearError();
           }}
           placeholder="Enter OTP"
-          className="w-full mb-4 dark:border-white"
+          className="w-full mb-4 border dark:border-white [.contrast_&]:border-white"
         />
         {error && <p className="text-sm text-red-500 mb-2">{error}</p>}
+        {resendMessage && <p className="text-sm text-green-500 mb-2">{resendMessage}</p>}
         <Button type="submit" className="w-full border dark:border-white" disabled={loading}>
           {loading ? 'Verifying...' : 'Verify OTP'}
         </Button>
       </form>
+      <button
+        type="button"
+        onClick={handleResend}
+        disabled={resendCooldown > 0 || loading}
+        className="text-sm text-muted-foreground dark:text-white underline mt-4 disabled:no-underline disabled:opacity-50 disabled:cursor-not-allowed"
+      >
+        {resendCooldown > 0 ? `Resend code in ${resendCooldown}s` : 'Resend code'}
+      </button>
     </div>
   );
 };
@@ -327,11 +368,14 @@ export const ForgotPasswordForm: React.FC<ForgotPasswordFormProps> = ({
 }) => {
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
 
-  const baseURL = import.meta.env.VITE_BASE_URL;
+  const baseURL = config.baseUrl;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
+    setLoading(true);
     setError('');
 
     try {
@@ -350,6 +394,8 @@ export const ForgotPasswordForm: React.FC<ForgotPasswordFormProps> = ({
       startResetPassword(email);
     } catch {
       setError('An unexpected error occurred. Please try again later.');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -369,8 +415,8 @@ export const ForgotPasswordForm: React.FC<ForgotPasswordFormProps> = ({
           className="w-full mb-4 border-border dark:border-white"
         />
         {error && <p className="text-sm text-red-500 mb-2">{error}</p>}
-        <Button type="submit" className="w-full border dark:border-white">
-          Send Reset Code
+        <Button type="submit" className="w-full border dark:border-white" disabled={loading}>
+          {loading ? 'Sending...' : 'Send Reset Code'}
         </Button>
       </form>
     </div>

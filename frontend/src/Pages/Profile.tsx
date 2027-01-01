@@ -1,3 +1,4 @@
+import config from "../config/config";
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
@@ -53,7 +54,6 @@ import {
 import { FaTrophy, FaMedal, FaAward } from "react-icons/fa";
 import { format, isSameDay, subDays } from "date-fns";
 import defaultAvatar from "@/assets/avatar2.jpg";
-import { DEFAULT_AVATAR_URL } from "@/constants/avatar";
 import {
   PieChart,
   Pie,
@@ -76,6 +76,7 @@ import {
   checkDisplayNameAvailability,
 } from "@/services/profileService";
 import { getAuthToken } from "@/utils/auth";
+import { useNavigate } from "react-router-dom";
 import { DateRange } from "react-day-picker";
 import AvatarModal from "../components/AvatarModal";
 import SavedTranscripts from "../components/SavedTranscripts";
@@ -174,6 +175,7 @@ const Profile: React.FC = () => {
    const navigate = useNavigate();
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [editingField, setEditingField] = useState<string | null>(null);
+  const [draftValue, setDraftValue] = useState<string>("");
   const [successMessage, setSuccessMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [loading, setLoading] = useState(true);
@@ -215,6 +217,25 @@ const Profile: React.FC = () => {
   });
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const availabilityCheckId = useRef(0);
+  const editSessionRef = useRef(0);
+
+  const handleStartEdit = (field: string, initialValue: string = "") => {
+    editSessionRef.current += 1;
+    availabilityCheckId.current += 1;
+    setEditingField(field);
+    setDraftValue(initialValue);
+    setErrorMessage("");
+  };
+
+  const handleCancelEdit = () => {
+    editSessionRef.current += 1;
+    availabilityCheckId.current += 1;
+    if (debounceTimer.current) clearTimeout(debounceTimer.current);
+    setEditingField(null);
+    setDraftValue("");
+    setUsernameStatus("idle");
+  };
 
   useEffect(() => {
     const fetchDashboard = async () => {
@@ -256,11 +277,20 @@ const Profile: React.FC = () => {
     setSelectedDebate(debate);
     setIsDebateDialogOpen(true);
     setTranscriptLoading(true);
+        setErrorMessage("");
+        setFullTranscript(null); 
+
     try {
       const transcript = await transcriptService.getTranscriptById(debate.id);
       setFullTranscript(transcript);
-    } catch {
-      // transcript fetch failed
+    } catch(error) {
+       console.error("Error fetching transcript:", error);
+       setFullTranscript(null);
+       setErrorMessage(
+         error instanceof Error
+           ? error.message
+           : "Failed to load transcript. Please try again."
+       );
     } finally {
       setTranscriptLoading(false);
     }
@@ -294,22 +324,25 @@ const Profile: React.FC = () => {
       return;
     }
 
+    const sessionAtSubmit = editSessionRef.current;
+
     try {
       await updateProfile(
         token,
-        dashboard.profile.displayName,
-        dashboard.profile.bio,
-        dashboard.profile.twitter,
-        dashboard.profile.instagram,
-        dashboard.profile.linkedin,
+        field === "displayName" ? draftValue.trim() : dashboard.profile.displayName,
+        field === "bio" ? draftValue : dashboard.profile.bio,
+        field === "twitter" ? draftValue : dashboard.profile.twitter,
+        field === "instagram" ? draftValue : dashboard.profile.instagram,
+        field === "linkedin" ? draftValue : dashboard.profile.linkedin,
         dashboard.profile.avatarUrl
       );
       setSuccessMessage(
         `${field.charAt(0).toUpperCase() + field.slice(1)} updated successfully!`
       );
       setErrorMessage("");
-      setEditingField(null);
-      setUsernameStatus("idle");
+      if (editSessionRef.current === sessionAtSubmit) {
+        handleCancelEdit();
+      }
       // Refetch to sync updated displayName across the page
       const updatedData = await getProfile(token);
       setDashboard(updatedData);
@@ -385,16 +418,13 @@ const Profile: React.FC = () => {
           <Input
             id={field}
             type="text"
-            value={(dashboard?.profile[field] as string) || ""}
+            value={draftValue}
             onChange={(e) => {
               const rules = socialValidation[field as string];
               let val = e.target.value;
               if (field === "linkedin") val = val.toLowerCase();
               val = rules ? val.replace(rules.pattern, "").slice(0, rules.maxLength) : val;
-              setDashboard({
-                ...dashboard!,
-                profile: { ...dashboard!.profile, [field]: val },
-              });
+              setDraftValue(val);
             }}
             placeholder={placeholder}
             className="text-sm w-full [.contrast_&]:border-border"
@@ -405,9 +435,10 @@ const Profile: React.FC = () => {
             Save
           </Button>
           <Button
+            type="button"
             variant="secondary"
             size="sm"
-            onClick={() => setEditingField(null)}
+            onClick={handleCancelEdit}
             className="flex-1"
           >
             Cancel
@@ -443,7 +474,7 @@ const Profile: React.FC = () => {
           </span>
         )}
         <button
-          onClick={() => setEditingField(field as string)}
+          onClick={() => handleStartEdit(field as string, (dashboard?.profile[field] as string) || "")}
           className="p-1 hover:bg-muted rounded-full transition-colors flex-shrink-0"
           title={`Edit ${label}`}
         >
@@ -457,29 +488,28 @@ const Profile: React.FC = () => {
     return editingField === "bio" ? (
       <form
         onSubmit={(e) => handleSubmit(e, "bio")}
-        className="space-y-2 mb-2 w-full"
+        className="space-y-2 mb-2 w-full min-w-0 max-w-full"
       >
-        <Label htmlFor="bio" className="text-sm">Bio</Label>
+        <Label htmlFor="bio" className="sr-only">Bio</Label>
         <Textarea
           maxLength={BIO_MAX_LENGTH}
           id="bio"
-          value={dashboard?.profile.bio || ""}
-          onChange={(e) =>
-            setDashboard({
-              ...dashboard!,
-              profile: { ...dashboard!.profile, bio: e.target.value },
-            })
-          }
+          value={draftValue}
+          onChange={(e) => setDraftValue(e.target.value)}
+          onInput={(e) => {
+            e.currentTarget.style.height = "auto";
+            e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
+          }}
           placeholder="Share your story"
-          className="text-sm w-full resize-none h-20"
+          className="text-sm box-border w-full min-w-0 max-w-full min-h-20 max-h-60 resize-y overflow-y-auto break-words border [.contrast_&]:border-border"
         />
-        <p className={`text-xs text-right ${(dashboard?.profile.bio?.length || 0) >= BIO_MAX_LENGTH
+        <p className={`text-xs text-right ${draftValue.length >= BIO_MAX_LENGTH
           ? "text-red-500"
-          : (dashboard?.profile.bio?.length || 0) >= BIO_MAX_LENGTH - 60
+          : draftValue.length >= BIO_MAX_LENGTH - 60
             ? "text-orange-500"
             : "text-muted-foreground"
           }`}>
-          {dashboard?.profile.bio?.length || 0} / {BIO_MAX_LENGTH}
+          {draftValue.length} / {BIO_MAX_LENGTH}
         </p>
         <div className="flex gap-2">
           <Button
@@ -487,25 +517,18 @@ const Profile: React.FC = () => {
             size="sm"
             variant="default"
             className="flex-1"
-            disabled={(dashboard?.profile.bio?.length || 0) > BIO_MAX_LENGTH}
+            disabled={draftValue.length > BIO_MAX_LENGTH}
           >
             Save
           </Button>
-          <Button variant="secondary" size="sm" onClick={() => setEditingField(null)} className="flex-1">Cancel</Button>
+          <Button type="button" variant="secondary" size="sm" onClick={handleCancelEdit} className="flex-1">Cancel</Button>
         </div>
       </form>
     ) : (
-      <div className="flex items-start justify-between mb-2 w-full min-w-0">
-        <span className="text-sm text-foreground whitespace-pre-wrap overflow-hidden break-words min-w-0">
+      <div className="mb-2 w-full min-w-0">
+        <span className="block w-full text-sm text-foreground whitespace-pre-wrap overflow-hidden min-w-0 [overflow-wrap:anywhere]">
           {dashboard?.profile.bio || "Add your bio"}
         </span>
-        <button
-          onClick={() => setEditingField("bio")}
-          className="p-1 hover:bg-muted rounded-full transition-colors flex-shrink-0"
-          title="Edit Bio"
-        >
-          <Pen className="w-3 h-3 text-muted-foreground" />
-        </button>
       </div>
     );
   };
@@ -609,7 +632,7 @@ const Profile: React.FC = () => {
     const [following, setFollowing] = useState<FollowUser[]>([]);
     const [loadingFollowers, setLoadingFollowers] = useState(false);
     const [loadingFollowing, setLoadingFollowing] = useState(false);
-    const baseURL = import.meta.env.VITE_BASE_URL || "http://localhost:1313";
+    const baseURL = config.baseUrl || "http://localhost:1313";
 
     useEffect(() => {
       if (user?.id) {
@@ -710,7 +733,7 @@ const Profile: React.FC = () => {
 
   return (
     <div className="w-full flex flex-col lg:flex-row gap-4 p-2 sm:p-4 bg-background">
-      <div className="w-full lg:w-1/3 bg-card p-4 sm:p-6 border border-border rounded-md shadow lg:max-h-[calc(100vh-4rem)] lg:overflow-y-auto">
+      <div className="w-full min-w-0 lg:w-1/3 bg-card p-4 sm:p-6 border border-border rounded-md shadow lg:max-h-[calc(100vh-4rem)] lg:overflow-y-auto">
         {successMessage && (
           <div className="mb-2 p-2 rounded bg-green-100 text-green-700 text-xs animate-in fade-in duration-300">
             {successMessage}
@@ -751,7 +774,7 @@ const Profile: React.FC = () => {
               <Input
                 id="displayName"
                 type="text"
-                value={profile.displayName || ""}
+                value={draftValue}
                 onChange={(e) => {
                   const val = e.target.value;
                   setDashboard({
@@ -759,6 +782,7 @@ const Profile: React.FC = () => {
                     profile: { ...profile, displayName: val },
                   });
                   if (!val.trim()) {
+                    availabilityCheckId.current += 1;
                     setUsernameStatus("idle");
                     return;
                   }
@@ -775,6 +799,7 @@ const Profile: React.FC = () => {
                       );
                       setUsernameStatus(res.available ? "available" : "taken");
                     } catch {
+                      if (availabilityCheckId.current !== checkId) return;
                       setUsernameStatus("idle");
                     }
                   }, 300);
@@ -809,6 +834,7 @@ const Profile: React.FC = () => {
                   Save
                 </Button>
                 <Button
+                  type="button"
                   variant="secondary"
                   size="sm"
                   onClick={() => {
@@ -822,13 +848,13 @@ const Profile: React.FC = () => {
               </div>
             </form>
           ) : (
-            <div className="flex items-center space-x-2">
-              <h2 className="text-lg sm:text-xl md:text-2xl font-bold text-foreground truncate">
+            <div className="flex items-center justify-center space-x-2 w-full">
+              <h2 className="text-lg sm:text-xl md:text-2xl font-bold text-foreground text-center break-words min-w-0">
                 {profile.displayName || "Set your name"}
               </h2>
               <button
-                onClick={() => setEditingField("displayName")}
-                className="p-1 hover:bg-muted rounded-full"
+                onClick={() => handleStartEdit("displayName", profile.displayName || "")}
+                className="p-1 hover:bg-muted rounded-full flex-shrink-0"
                 title="Edit Display Name"
               >
                 <Pen
@@ -859,9 +885,9 @@ const Profile: React.FC = () => {
         </div>
 
         <Separator className="my-2" />
-        <p className="text-xs sm:text-sm text-muted-foreground mb-2 truncate">
+        <div className="text-xs sm:text-sm text-muted-foreground mb-2 overflow-x-auto whitespace-nowrap pb-0.5">
           Email: {profile.email}
-        </p>
+        </div>
 
         <div className="space-y-2 mb-4">
           <h3 className="text-xs sm:text-sm font-semibold text-foreground">
@@ -889,10 +915,19 @@ const Profile: React.FC = () => {
 
         <Separator className="my-2" />
 
-        <div className="space-y-2 mb-4">
-          <h3 className="text-xs sm:text-sm font-semibold text-foreground">
-            Bio
-          </h3>
+        <div className="space-y-2 mb-4 min-w-0">
+          <div className="flex items-center justify-between w-full">
+            <h3 className="text-xs sm:text-sm font-semibold text-foreground">Bio</h3>
+            {editingField !== "bio" && (
+              <button
+                onClick={() => handleStartEdit("bio", dashboard?.profile.bio || "")}
+                className="p-1 hover:bg-muted rounded-full transition-colors"
+                title="Edit Bio"
+              >
+                <Pen className="w-3 h-3 text-muted-foreground" />
+              </button>
+            )}
+          </div>
           {renderBioField()}
         </div>
 
@@ -1311,7 +1346,7 @@ const Profile: React.FC = () => {
       </div>
 
       <Dialog open={isDebateDialogOpen} onOpenChange={setIsDebateDialogOpen}>
-        <DialogContent className="max-w-4xl max-h-[80vh] overflow-y-auto">
+        <DialogContent className="w-[95vw] sm:w-full max-w-4xl max-h-[85vh] overflow-y-auto p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Award className="w-5 h-5" />
@@ -1320,7 +1355,7 @@ const Profile: React.FC = () => {
           </DialogHeader>
           {selectedDebate && (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-4 text-sm">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 text-sm">
                 <div>
                   <span className="font-semibold">Topic:</span>
                   <p className="text-muted-foreground">
@@ -1394,7 +1429,7 @@ const Profile: React.FC = () => {
               <Separator />
               <div>
                 <h4 className="font-semibold mb-3">Your Performance</h4>
-                <div className="grid grid-cols-2 gap-4 text-sm">
+                <div className="grid grid-cols-2 gap-3 sm:gap-4 text-sm">
                   <div className="text-center p-3 bg-muted/50 rounded-lg">
                     <div className="text-2xl font-bold text-primary">
                       {dashboard?.stats?.totalDebates || 0}
