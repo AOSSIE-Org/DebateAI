@@ -40,7 +40,7 @@ func TestGetFollowersAndFollowingHandlers_SanitizeResponse(t *testing.T) {
 		mt.Run(tc.name+"_Sanitized", func(mt *mtest.T) {
 			originalDB := db.MongoDatabase
 			db.MongoDatabase = mt.DB
-			t.Cleanup(func() { db.MongoDatabase = originalDB })
+			mt.Cleanup(func() { db.MongoDatabase = originalDB })
 
 			targetUserID := primitive.NewObjectID()
 			otherUserID := primitive.NewObjectID()
@@ -72,17 +72,17 @@ func TestGetFollowersAndFollowingHandlers_SanitizeResponse(t *testing.T) {
 			tc.handler(c)
 
 			if w.Code != http.StatusOK {
-				t.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
+				mt.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
 			}
 
 			var body map[string][]map[string]any
 			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-				t.Fatalf("failed to decode response JSON: %v", err)
+				mt.Fatalf("failed to decode response JSON: %v", err)
 			}
 
 			items := body[tc.responseKey]
 			if len(items) != 1 {
-				t.Fatalf("expected 1 item in %q, got %d", tc.responseKey, len(items))
+				mt.Fatalf("expected 1 item in %q, got %d", tc.responseKey, len(items))
 			}
 
 			forbiddenFields := []string{
@@ -103,7 +103,7 @@ func TestGetFollowersAndFollowingHandlers_SanitizeResponse(t *testing.T) {
 			}
 			for _, field := range forbiddenFields {
 				if _, exists := items[0][field]; exists {
-					t.Errorf("sensitive field %q leaked in %s response", field, tc.name)
+					mt.Errorf("sensitive field %q leaked in %s response", field, tc.name)
 				}
 			}
 		})
@@ -111,7 +111,7 @@ func TestGetFollowersAndFollowingHandlers_SanitizeResponse(t *testing.T) {
 		mt.Run(tc.name+"_EmptyReturnsArray", func(mt *mtest.T) {
 			originalDB := db.MongoDatabase
 			db.MongoDatabase = mt.DB
-			t.Cleanup(func() { db.MongoDatabase = originalDB })
+			mt.Cleanup(func() { db.MongoDatabase = originalDB })
 
 			targetUserID := primitive.NewObjectID()
 
@@ -127,16 +127,16 @@ func TestGetFollowersAndFollowingHandlers_SanitizeResponse(t *testing.T) {
 			tc.handler(c)
 
 			if w.Code != http.StatusOK {
-				t.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
+				mt.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
 			}
 
 			var raw map[string]json.RawMessage
 			if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
-				t.Fatalf("failed to decode response JSON: %v", err)
+				mt.Fatalf("failed to decode response JSON: %v", err)
 			}
 
 			if string(raw[tc.responseKey]) != "[]" {
-				t.Fatalf("expected %q to be [], got %s", tc.responseKey, string(raw[tc.responseKey]))
+				mt.Fatalf("expected %q to be [], got %s", tc.responseKey, string(raw[tc.responseKey]))
 			}
 		})
 	}
