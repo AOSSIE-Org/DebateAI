@@ -1,5 +1,6 @@
-import config from "../config/config";
 "use client";
+
+import config from "../config/config";
 
 import React, { useState, useEffect, useRef } from "react";
 import {
@@ -87,20 +88,6 @@ import {
   SavedDebateTranscript,
 } from "@/services/transcriptService";
 import LoadingSpinner from "@/components/LoadingSpinner";
-import { useNavigate } from "react-router-dom";
-const handleProfileAvatarLoadError = (
-  event: React.SyntheticEvent<HTMLImageElement>
-) => {
-  const image = event.currentTarget;
-
-  if (image.src !== DEFAULT_AVATAR_URL) {
-    image.src = DEFAULT_AVATAR_URL;
-    return;
-  }
-
-  image.onerror = null;
-  image.src = defaultAvatar;
-};
 
 interface ProfileData {
   displayName: string;
@@ -777,26 +764,37 @@ const Profile: React.FC = () => {
                 value={draftValue}
                 onChange={(e) => {
                   const val = e.target.value;
-                  setDashboard({
-                    ...dashboard,
-                    profile: { ...profile, displayName: val },
-                  });
+                  setDraftValue(val);
+
+                  const checkId = ++availabilityCheckId.current;
+
+                  if (debounceTimer.current) {
+                    clearTimeout(debounceTimer.current);
+                    debounceTimer.current = null;
+                  }
+
                   if (!val.trim()) {
-                    availabilityCheckId.current += 1;
                     setUsernameStatus("idle");
                     return;
                   }
-                  if (debounceTimer.current)
-                    clearTimeout(debounceTimer.current);
+
                   setUsernameStatus("checking");
                   debounceTimer.current = setTimeout(async () => {
                     try {
                       const token = getAuthToken();
-                      if (!token) return;
+                      if (!token) {
+                        if (availabilityCheckId.current === checkId) {
+                          setUsernameStatus("idle");
+                        }
+                        return;
+                      }
+
                       const res = await checkDisplayNameAvailability(
                         token,
                         val.trim()
                       );
+
+                      if (availabilityCheckId.current !== checkId) return;
                       setUsernameStatus(res.available ? "available" : "taken");
                     } catch {
                       if (availabilityCheckId.current !== checkId) return;
@@ -837,10 +835,7 @@ const Profile: React.FC = () => {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  onClick={() => {
-                    setEditingField(null);
-                    setUsernameStatus("idle");
-                  }}
+                  onClick={handleCancelEdit}
                   className="flex-1 text-xs"
                 >
                   Cancel
